@@ -142,21 +142,21 @@ object AdultWebsiteBlocker {
 
     // Pattern-based mirror site catchers (catches xvideos2, xvideos19, xhamster44, xnxx3, etc.)
     private val mirrorDomainRegexes: List<Regex> = listOf(
-        Regex("^(?:[a-z0-9-]+\.)?(pornhub|xvideos|xnxx|xhamster|redtube|youporn|spankbang|eporner|youjizz|brazzers|chaturbate|stripchat|hqporner|txxx|daftsex|sxyprn)\d*\.[a-z]{2,10}$"),
-        Regex("^(?:[a-z0-9-]+\.)?(desi|indian|hindi|bhabhi|aunty|mms)(sex|porn|xxx|nude|bf)[a-z0-9-]*\.[a-z]{2,10}$")
+        Regex("""^(?:[a-z0-9-]+\.)?(pornhub|xvideos|xnxx|xhamster|redtube|youporn|spankbang|eporner|youjizz|brazzers|chaturbate|stripchat|hqporner|txxx|daftsex|sxyprn)\d*\.[a-z]{2,10}$"""),
+        Regex("""^(?:[a-z0-9-]+\.)?(desi|indian|hindi|bhabhi|aunty|mms)(sex|porn|xxx|nude|bf)[a-z0-9-]*\.[a-z]{2,10}$""")
     )
 
     // Word-boundary regexes to catch English + Hinglish adult terms in URLs/search queries
     // without false positives on study words like "classic", "pass", "analysis", "cocktail", "peacock".
     private val adultKeywordRegexes: List<Regex> = listOf(
-        Regex("\b(porn|porno|pornhub|pornography|xxx|nsfw|hentai|xrated)\b"),
-        Regex("\b(xvideos\d*|xnxx\d*|xhamster\d*|redtube|youporn|spankbang|brazzers|chaturbate|stripchat)\b"),
-        Regex("\b(sexvideo|sexvideos|adultvideo|nudevideo|bluefilm|bfvideo|viralmms|sexmms|leakmms)\b"),
-        Regex("\b(desisex|indiansex|hindisex|bhabhisex|auntysex|mallusex|tamilsex|telugusex|bengalisex|bhojpurisex|punjabisex|pakistanisex)\b"),
-        Regex("\b(desiporn|indianporn|bhabhiporn|auntyporn|desixxx|indianxxx|hindixxx|malluxxx|bhabhixxx|auntyxxx)\b"),
-        Regex("\b(chudai|chut|lund|bhabhichudai|desichudai|nangiphoto|nangivideo|gandivideo|gandifilm)\b"),
-        Regex("\b(blowjob|handjob|milf|creampie|gangbang|deepthroat|camgirl|webcamgirl|erotica|boobs|pussy|dick|cock|fuck|fucking)\b"),
-        Regex("\b(nudes|onlyfans|playboy|penthouse|escort|fap)\b")
+        Regex("""\b(porn|porno|pornhub|pornography|xxx|nsfw|hentai|xrated)\b"""),
+        Regex("""\b(xvideos\d*|xnxx\d*|xhamster\d*|redtube|youporn|spankbang|brazzers|chaturbate|stripchat)\b"""),
+        Regex("""\b(sexvideo|sexvideos|adultvideo|nudevideo|bluefilm|bfvideo|viralmms|sexmms|leakmms)\b"""),
+        Regex("""\b(desisex|indiansex|hindisex|bhabhisex|auntysex|mallusex|tamilsex|telugusex|bengalisex|bhojpurisex|punjabisex|pakistanisex)\b"""),
+        Regex("""\b(desiporn|indianporn|bhabhiporn|auntyporn|desixxx|indianxxx|hindixxx|malluxxx|bhabhixxx|auntyxxx)\b"""),
+        Regex("""\b(chudai|chut|lund|bhabhichudai|desichudai|nangiphoto|nangivideo|gandivideo|gandifilm)\b"""),
+        Regex("""\b(blowjob|handjob|milf|creampie|gangbang|deepthroat|camgirl|webcamgirl|erotica|boobs|pussy|dick|cock|fuck|fucking)\b"""),
+        Regex("""\b(nudes|onlyfans|playboy|penthouse|escort|fap)\b""")
     )
 
     /**
