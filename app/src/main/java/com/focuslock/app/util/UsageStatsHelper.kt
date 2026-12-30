@@ -15,10 +15,11 @@ object UsageStatsHelper {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        val startTime = cal.timeInMillis
-        val endTime = System.currentTimeMillis()
-        val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startTime, endTime)
-            ?: return emptyMap()
+        val stats = usm.queryUsageStats(
+            UsageStatsManager.INTERVAL_DAILY,
+            cal.timeInMillis,
+            System.currentTimeMillis()
+        ) ?: return emptyMap()
 
         val map = mutableMapOf<String, Long>()
         for (item in stats) {

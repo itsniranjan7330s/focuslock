@@ -10,23 +10,24 @@ import java.util.Date
 import java.util.Locale
 
 class FocusDatabaseHelper(context: Context) :
-    SQLiteOpenHelper(context, "focuslock.db", null, 1) {
+    SQLiteOpenHelper(context, "focuslock.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
-            CREATE TABLE blocked_apps (
+            CREATE TABLE IF NOT EXISTS blocked_apps (
                 package_name TEXT PRIMARY KEY,
                 app_name TEXT NOT NULL,
                 is_blocked INTEGER NOT NULL DEFAULT 1,
-                daily_limit_minutes INTEGER NOT NULL DEFAULT 0
+                daily_limit_minutes INTEGER NOT NULL DEFAULT 0,
+                mindful_delay INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
 
         db.execSQL(
             """
-            CREATE TABLE schedules (
+            CREATE TABLE IF NOT EXISTS schedules (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
                 start_hour INTEGER NOT NULL,
@@ -40,7 +41,7 @@ class FocusDatabaseHelper(context: Context) :
 
         db.execSQL(
             """
-            CREATE TABLE daily_stats (
+            CREATE TABLE IF NOT EXISTS daily_stats (
                 date_key TEXT PRIMARY KEY,
                 focus_minutes INTEGER NOT NULL DEFAULT 0,
                 blocked_attempts INTEGER NOT NULL DEFAULT 0
@@ -48,10 +49,35 @@ class FocusDatabaseHelper(context: Context) :
             """.trimIndent()
         )
 
-        // Default starter schedules
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS blocked_websites (
+                domain TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1
+            )
+            """.trimIndent()
+        )
+
         insertDefaultSchedule(db, "Morning Study", 6, 0, 10, 0, false)
         insertDefaultSchedule(db, "Evening Deep Work", 18, 0, 22, 0, false)
         insertDefaultSchedule(db, "Night Sleep Lock", 23, 0, 6, 0, false)
+
+        val defaultSites = listOf(
+            "youtube.com/shorts",
+            "instagram.com",
+            "facebook.com",
+            "reddit.com",
+            "x.com",
+            "twitter.com",
+            "snapchat.com"
+        )
+        for (site in defaultSites) {
+            val cv = ContentValues().apply {
+                put("domain", site)
+                put("enabled", 1)
+            }
+            db.insertWithOnConflict("blocked_websites", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        }
     }
 
     private fun insertDefaultSchedule(
@@ -75,23 +101,54 @@ class FocusDatabaseHelper(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS blocked_apps")
-        db.execSQL("DROP TABLE IF EXISTS schedules")
-        db.execSQL("DROP TABLE IF EXISTS daily_stats")
-        onCreate(db)
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL("ALTER TABLE blocked_apps ADD COLUMN mindful_delay INTEGER NOT NULL DEFAULT 0")
+            }
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS blocked_websites (
+                    domain TEXT PRIMARY KEY,
+                    enabled INTEGER NOT NULL DEFAULT 1
+                )
+                """.trimIndent()
+            )
+            val defaultSites = listOf(
+                "youtube.com/shorts",
+                "instagram.com",
+                "facebook.com",
+                "reddit.com",
+                "x.com",
+                "twitter.com"
+            )
+            for (site in defaultSites) {
+                val cv = ContentValues().apply {
+                    put("domain", site)
+                    put("enabled", 1)
+                }
+                db.insertWithOnConflict("blocked_websites", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+        }
     }
 
-    // --- Blocked Apps & Daily Limits ---
+    // --- Blocked Apps, Mindful Delay & Daily Limits ---
 
-    fun setAppRule(packageName: String, appName: String, isBlocked: Boolean, dailyLimitMinutes: Int) {
+    fun setAppRule(
+        packageName: String,
+        appName: String,
+        isBlocked: Boolean,
+        mindfulDelay: Boolean,
+        dailyLimitMinutes: Int
+    ) {
         val db = writableDatabase
-        if (!isBlocked && dailyLimitMinutes <= 0) {
+        if (!isBlocked && !mindfulDelay && dailyLimitMinutes <= 0) {
             db.delete("blocked_apps", "package_name = ?", arrayOf(packageName))
         } else {
             val cv = ContentValues().apply {
                 put("package_name", packageName)
                 put("app_name", appName)
                 put("is_blocked", if (isBlocked) 1 else 0)
+                put("mindful_delay", if (mindfulDelay) 1 else 0)
                 put("daily_limit_minutes", dailyLimitMinutes)
             }
             db.insertWithOnConflict("blocked_apps", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -104,9 +161,18 @@ class FocusDatabaseHelper(context: Context) :
             "SELECT package_name FROM blocked_apps WHERE is_blocked = 1",
             null
         ).use { c ->
-            while (c.moveToNext()) {
-                result.add(c.getString(0))
-            }
+            while (c.moveToNext()) result.add(c.getString(0))
+        }
+        return result
+    }
+
+    fun getMindfulPackageSet(): Set<String> {
+        val result = mutableSetOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT package_name FROM blocked_apps WHERE mindful_delay = 1",
+            null
+        ).use { c ->
+            while (c.moveToNext()) result.add(c.getString(0))
         }
         return result
     }
@@ -117,11 +183,56 @@ class FocusDatabaseHelper(context: Context) :
             "SELECT package_name, daily_limit_minutes FROM blocked_apps WHERE daily_limit_minutes > 0",
             null
         ).use { c ->
-            while (c.moveToNext()) {
-                result[c.getString(0)] = c.getInt(1)
-            }
+            while (c.moveToNext()) result[c.getString(0)] = c.getInt(1)
         }
         return result
+    }
+
+    // --- Blocked Websites ---
+
+    fun getBlockedWebsites(): List<Pair<String, Boolean>> {
+        val list = mutableListOf<Pair<String, Boolean>>()
+        readableDatabase.rawQuery(
+            "SELECT domain, enabled FROM blocked_websites ORDER BY domain ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) list.add(c.getString(0) to (c.getInt(1) == 1))
+        }
+        return list
+    }
+
+    fun getActiveBlockedDomains(): List<String> {
+        val list = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT domain FROM blocked_websites WHERE enabled = 1",
+            null
+        ).use { c ->
+            while (c.moveToNext()) list.add(c.getString(0).lowercase())
+        }
+        return list
+    }
+
+    fun addBlockedWebsite(domain: String) {
+        val clean = domain.trim().lowercase()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .trimEnd('/')
+        if (clean.isBlank()) return
+        val cv = ContentValues().apply {
+            put("domain", clean)
+            put("enabled", 1)
+        }
+        writableDatabase.insertWithOnConflict("blocked_websites", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun toggleBlockedWebsite(domain: String, enabled: Boolean) {
+        val cv = ContentValues().apply { put("enabled", if (enabled) 1 else 0) }
+        writableDatabase.update("blocked_websites", cv, "domain = ?", arrayOf(domain))
+    }
+
+    fun deleteBlockedWebsite(domain: String) {
+        writableDatabase.delete("blocked_websites", "domain = ?", arrayOf(domain))
     }
 
     // --- Schedules ---
@@ -180,7 +291,6 @@ class FocusDatabaseHelper(context: Context) :
             val active = if (start <= end) {
                 nowMinutes in start until end
             } else {
-                // Overnight schedule (e.g., 23:00 to 06:00)
                 nowMinutes >= start || nowMinutes < end
             }
             if (active) return s
@@ -188,7 +298,7 @@ class FocusDatabaseHelper(context: Context) :
         return null
     }
 
-    // --- Stats & Streaks ---
+    // --- Stats & 7-Day Weekly Chart ---
 
     fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
@@ -221,15 +331,42 @@ class FocusDatabaseHelper(context: Context) :
 
     fun getTodayStats(): DailyStats {
         val key = todayKey()
+        val dayLabel = SimpleDateFormat("EEE", Locale.US).format(Date())
         readableDatabase.rawQuery(
             "SELECT focus_minutes, blocked_attempts FROM daily_stats WHERE date_key = ?",
             arrayOf(key)
         ).use { c ->
             if (c.moveToFirst()) {
-                return DailyStats(key, c.getInt(0), c.getInt(1))
+                return DailyStats(key, dayLabel, c.getInt(0), c.getInt(1))
             }
         }
-        return DailyStats(key, 0, 0)
+        return DailyStats(key, dayLabel, 0, 0)
+    }
+
+    fun getLast7DaysStats(): List<DailyStats> {
+        val keyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val dayFmt = SimpleDateFormat("EEE", Locale.US)
+        val list = mutableListOf<DailyStats>()
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.DAY_OF_YEAR, -6)
+        for (i in 0..6) {
+            val key = keyFmt.format(cal.time)
+            val label = dayFmt.format(cal.time)
+            var mins = 0
+            var blocks = 0
+            readableDatabase.rawQuery(
+                "SELECT focus_minutes, blocked_attempts FROM daily_stats WHERE date_key = ?",
+                arrayOf(key)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    mins = c.getInt(0)
+                    blocks = c.getInt(1)
+                }
+            }
+            list.add(DailyStats(key, label, mins, blocks))
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return list
     }
 
     fun getCurrentStreakDays(): Int {

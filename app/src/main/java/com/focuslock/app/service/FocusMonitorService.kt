@@ -105,11 +105,9 @@ class FocusMonitorService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val modeText = if (prefs.strictModeEnabled) "Strict Mode ON" else "Focus Mode ON"
-
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle("FocusLock • $modeText")
+            .setContentTitle("${prefs.activeProfileName} • ${prefs.lockMode.title}")
             .setContentText(timeText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

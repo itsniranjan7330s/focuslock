@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,6 +45,9 @@ class BlockOverlayActivity : ComponentActivity() {
 
         setContent {
             var remainingSec by remember { mutableLongStateOf(prefs.remainingSeconds()) }
+            val goalTitle = remember { prefs.customGoalTitle }
+            val daysLeft = remember { prefs.daysLeftUntilTarget() }
+
             LaunchedEffect(Unit) {
                 while (true) {
                     remainingSec = prefs.remainingSeconds()
@@ -62,6 +66,33 @@ class BlockOverlayActivity : ComponentActivity() {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
+                    // Custom Goal + Exam Countdown Badge
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF16223C)),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Flag,
+                                contentDescription = "Goal",
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (daysLeft != null) "$goalTitle • $daysLeft दिन बाकी" else goalTitle,
+                                color = Color(0xFFF8FAFC),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(26.dp))
+
                     Box(
                         modifier = Modifier
                             .size(84.dp)
@@ -76,7 +107,7 @@ class BlockOverlayActivity : ComponentActivity() {
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
 
                     Text(
                         text = "$appLabel ब्लॉक है",
@@ -91,13 +122,13 @@ class BlockOverlayActivity : ComponentActivity() {
                     Text(
                         text = reason,
                         color = Color(0xFF38BDF8),
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center
                     )
 
                     if (remainingSec > 0) {
-                        Spacer(modifier = Modifier.height(20.dp))
+                        Spacer(modifier = Modifier.height(18.dp))
                         val h = remainingSec / 3600
                         val m = (remainingSec % 3600) / 60
                         val s = remainingSec % 60
@@ -114,7 +145,7 @@ class BlockOverlayActivity : ComponentActivity() {
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
 
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF111C33)),
@@ -129,7 +160,7 @@ class BlockOverlayActivity : ComponentActivity() {
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(32.dp))
+                    Spacer(modifier = Modifier.height(30.dp))
 
                     Button(
                         onClick = { goHome() },

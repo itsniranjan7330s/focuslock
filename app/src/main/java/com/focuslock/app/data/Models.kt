@@ -4,6 +4,7 @@ data class InstalledAppInfo(
     val packageName: String,
     val appName: String,
     val isBlocked: Boolean,
+    val mindfulDelay: Boolean,
     val dailyLimitMinutes: Int, // 0 = no daily limit
     val todayUsageMinutes: Int
 )
@@ -20,6 +21,13 @@ data class FocusSchedule(
 
 data class DailyStats(
     val dateKey: String,
+    val dayLabel: String,
     val focusMinutes: Int,
     val blockedAttempts: Int
 )
+
+enum class LockMode(val code: Int, val title: String, val subtitle: String) {
+    NORMAL(0, "Normal", "कभी भी रोक सकते हैं"),
+    STRICT(1, "Strict", "Settings लॉक + Math Unlock"),
+    IRON(2, "Iron Lock", "कोई Unlock नहीं — टाइमर पूरा होने तक बंद")
+}

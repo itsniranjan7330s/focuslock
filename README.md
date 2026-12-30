@@ -1,30 +1,20 @@
-# FocusLock — Strict Android Distraction Blocker (Phase 1–4 Complete)
+# FocusLock v2.0 — Complete Strict Distraction Blocker
 
-**FocusLock** एक पूरी तरह ऑफ़लाइन, 100% फ्री, Regain-स्टाइल Android ऐप है।
+## v2.0 में नए फीचर्स (A to Z)
+- **Super Anti-Uninstall Guard (Vivo Ready):** Device Admin के बिना भी Vivo Launcher, iManager और Settings में Uninstall/Force Stop/Accessibility ब्लॉक।
+- **Iron Lock Mode:** कोई Emergency Unlock नहीं — टाइमर पूरा होने पर ही खुलेगा।
+- **10-Second Mindful Delay:** चुनी हुई ऐप्स खोलने से पहले 10 सेकंड रुकावट और 5m / 10m का सीमित पास।
+- **Chrome Website Blocker:** ब्राउज़र में Shorts, Instagram, Reddit आदि साइटें ब्लॉक।
+- **1-Tap Study Profiles:** Deep Study (90m), Mock Test (180m Iron), Night Lock (60m Iron)।
+- **App Icons & 7-Day Focus Chart:** हर ऐप का असली आइकन और पिछले 7 दिन का फोकस ग्राफ।
+- **Notification Blocker:** फोकस सेशन में ब्लॉक्ड ऐप्स के नोटिफिकेशन ऑटो-साइलेंट।
+- **Custom Goal & Exam Countdown:** ब्लॉक स्क्रीन पर आपका खुद का लक्ष्य और बचे हुए दिन।
 
-## शामिल फीचर्स (All 4 Phases)
-- **Phase 1 (MVP):** App Picker, Accessibility Blocker, Usage Stats, Full-Screen Block Overlay, Deep Focus Timer.
-- **Phase 2 (Strict Mode):** Anti-Tamper Settings Lock, Device Admin Anti-Uninstall, Foreground Service, Auto-Restart on Reboot, Emergency Math Challenge.
-- **Phase 3 (Smart Features):** Daily App Limits, Auto Study Schedules, YouTube Shorts & Instagram Reels Blocker, Focus Stats & Streak Dashboard.
-- **Phase 4 (Cloud Build):** `.github/workflows/build-apk.yml` — बिना PC के सीधे GitHub Actions से फ्री `.apk` बिल्ड।
-
----
-
-## मोबाइल से फ्री में `.apk` कैसे बनाएँ (आसान तरीका — GitHub Codespaces)
-
-1. मोबाइल ब्राउज़र (Chrome) में [github.com](https://github.com) खोलें और फ्री अकाउंट से लॉग-इन करें।
-2. ऊपर `+` बटन दबाकर **New repository** बनाएँ (नाम: `FocusLock`, **Public** चुनें, और **Add a README file** पर टिक करके Create करें)।
-3. अपने नए repo में हरे रंग के **`<> Code`** बटन पर क्लिक करें → **Codespaces** टैब → **Create codespace on main** दबाएँ (यह मोबाइल ब्राउज़र में ही फ्री VS Code खोल देगा)।
-4. डाउनलोड की हुई `FocusLock_Android_Project.zip` फाइल को Codespace के बाएँ पैनल (Explorer) में drag/upload करें।
-5. Codespace के नीचे **Terminal** में ये 3 कमांड चलाएँ:
+## अपने पुराने GitHub Repo पर v2.0 अपडेट कैसे करें
+1. अपने `focuslock` repo में **Codespaces** खोलें।
+2. नई `FocusLock_v2_Android_Project.zip` फ़ाइल अपलोड करें।
+3. Terminal में चलाएँ:
    ```bash
-   unzip -o FocusLock_Android_Project.zip
-   rm FocusLock_Android_Project.zip
-   git add . && git commit -m "Add FocusLock app" && git push
+   unzip -o FocusLock_v2_*.zip && rm -f FocusLock_v2_*.zip && git add . && git commit -m "Upgrade to FocusLock v2.0" && git push
    ```
-6. अब GitHub पर अपने repo के **Actions** टैब में जाएँ। **Build FocusLock APK** अपने-आप चल रहा होगा (3–5 मिनट लगेंगे)।
-7. हरा टिक (✓) आने पर उस पर क्लिक करें और नीचे **Artifacts** से **`FocusLock-APK`** डाउनलोड करें।
-8. डाउनलोड हुई `.zip` को अनज़िप करके `app-debug.apk` अपने फ़ोन में इंस्टॉल कर लें!
-
-## इंस्टॉल के बाद Vivo फ़ोन में ज़रूरी सेटिंग
-ऐप खोलकर **Setup** टैब में जाएँ और सभी 5 बटन (Accessibility, Usage Access, Overlay, Device Admin, Battery Unrestricted) चालू कर दें।
+4. **Actions** टैब से नया **`FocusLock-v2-APK`** डाउनलोड करके सीधे इंस्टॉल कर लें (पुराना डेटा सुरक्षित रहेगा)।

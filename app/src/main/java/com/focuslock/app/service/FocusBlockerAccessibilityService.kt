@@ -7,6 +7,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.focuslock.app.data.FocusDatabaseHelper
 import com.focuslock.app.data.FocusPrefs
 import com.focuslock.app.ui.BlockOverlayActivity
+import com.focuslock.app.ui.MindfulDelayActivity
 import com.focuslock.app.util.UsageStatsHelper
 
 class FocusBlockerAccessibilityService : AccessibilityService() {
@@ -15,13 +16,26 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
     private lateinit var db: FocusDatabaseHelper
     private var lastBlockTimestamp = 0L
     private var lastShortBlockTimestamp = 0L
+    private var lastMindfulTimestamp = 0L
 
-    private val settingsPackages = setOf(
+    // Includes Vivo / Funtouch OS system packages for unbreakable anti-uninstall
+    private val protectedSystemPackages = setOf(
         "com.android.settings",
         "com.vivo.permissionmanager",
         "com.iqoo.secure",
         "com.android.packageinstaller",
-        "com.google.android.packageinstaller"
+        "com.google.android.packageinstaller",
+        "com.bbk.launcher2",
+        "com.vivo.abe"
+    )
+
+    private val browserPackages = setOf(
+        "com.android.chrome",
+        "com.brave.browser",
+        "org.mozilla.firefox",
+        "com.microsoft.emmx",
+        "com.vivo.browser",
+        "com.opera.browser"
     )
 
     private val antiTamperKeywords = listOf(
@@ -29,11 +43,14 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         "accessibility",
         "force stop",
         "uninstall",
+        "app info",
         "device admin",
         "date & time",
         "set time",
+        "developer options",
         "बंद करें",
-        "हटाएं"
+        "हटाएं",
+        "अनइंस्टॉल"
     )
 
     override fun onServiceConnected() {
@@ -46,7 +63,6 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
 
-        // Never block FocusLock itself or system launcher/phone
         if (pkg == packageName || pkg == "com.android.systemui") return
 
         if (!::prefs.isInitialized) prefs = FocusPrefs(this)
@@ -54,14 +70,25 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
 
         val isSessionActive = prefs.isFocusSessionActive()
         val activeSchedule = db.isAnyScheduleActiveNow()
-        val isStrictLocked = isSessionActive && prefs.strictModeEnabled
+        val guardActive = prefs.isStrictOrIronActive() ||
+            (activeSchedule != null && prefs.alwaysOnAntiUninstall) ||
+            prefs.alwaysOnAntiUninstall
 
-        // 1. Anti-Tamper Protection during Strict Mode
-        if (isStrictLocked && prefs.antiTamperSettingsLock && pkg in settingsPackages) {
+        // 1. Super Anti-Uninstall & Vivo Anti-Tamper Protection (works even without Device Admin!)
+        if (guardActive && pkg in protectedSystemPackages) {
             val root = rootInActiveWindow
-            if (root != null && containsAntiTamperText(root, 0)) {
-                triggerBlock(pkg, "Strict Mode Anti-Tamper Lock")
-                return
+            if (root != null) {
+                val isLauncher = pkg == "com.bbk.launcher2"
+                val tampered = if (isLauncher) {
+                    containsBoth(root, "focuslock", listOf("uninstall", "remove", "app info", "हटाएं", "अनइंस्टॉल"))
+                } else {
+                    containsAntiTamperText(root, 0)
+                }
+                if (tampered) {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    triggerBlock(pkg, "Super Anti-Uninstall Guard Active")
+                    return
+                }
             }
         }
 
@@ -69,7 +96,7 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         val blockedSet = db.getBlockedPackageSet()
         if (pkg in blockedSet) {
             if (isSessionActive) {
-                triggerBlock(pkg, "Deep Focus Session Active")
+                triggerBlock(pkg, "${prefs.activeProfileName} (${prefs.lockMode.title})")
                 return
             }
             if (activeSchedule != null) {
@@ -89,11 +116,36 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 4. YouTube Shorts & Instagram Reels Blocker (Regular videos still work!)
+        // 4. Mindful Delay (10-second friction + 5m/10m temporary pass)
+        val mindfulSet = db.getMindfulPackageSet()
+        if (pkg in mindfulSet && !prefs.hasActiveTempPass(pkg)) {
+            triggerMindfulDelay(pkg)
+            return
+        }
+
+        // 5. Chrome / Browser Website Blocker
+        if (prefs.blockWebsitesEnabled && pkg in browserPackages) {
+            val root = rootInActiveWindow
+            if (root != null) {
+                val url = extractBrowserUrl(root)
+                if (!url.isNullOrBlank()) {
+                    val lowerUrl = url.lowercase()
+                    val blockedDomains = db.getActiveBlockedDomains()
+                    val matched = blockedDomains.firstOrNull { lowerUrl.contains(it) }
+                    if (matched != null) {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        triggerBlock(pkg, "Website Blocked: $matched")
+                        return
+                    }
+                }
+            }
+        }
+
+        // 6. YouTube Shorts & Instagram Reels Blocker (Regular lectures keep playing!)
         if (prefs.blockShortsEnabled && pkg == "com.google.android.youtube") {
             val root = rootInActiveWindow
             if (root != null && isYouTubeShortsOpen(root)) {
-                blockShortFormContent("YouTube Shorts Blocked")
+                blockShortFormContent()
                 return
             }
         }
@@ -101,7 +153,7 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         if (prefs.blockReelsEnabled && pkg == "com.instagram.android") {
             val root = rootInActiveWindow
             if (root != null && isInstagramReelsOpen(root)) {
-                blockShortFormContent("Instagram Reels Blocked")
+                blockShortFormContent()
                 return
             }
         }
@@ -123,13 +175,44 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         startActivity(intent)
     }
 
-    private fun blockShortFormContent(reason: String) {
+    private fun triggerMindfulDelay(targetPkg: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastMindfulTimestamp < 2500L) return
+        lastMindfulTimestamp = now
+
+        val intent = Intent(this, MindfulDelayActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(MindfulDelayActivity.EXTRA_PACKAGE_NAME, targetPkg)
+        }
+        startActivity(intent)
+    }
+
+    private fun blockShortFormContent() {
         val now = System.currentTimeMillis()
         if (now - lastShortBlockTimestamp < 1200L) return
         lastShortBlockTimestamp = now
 
         db.incrementBlockedAttempt()
         performGlobalAction(GLOBAL_ACTION_BACK)
+    }
+
+    private fun extractBrowserUrl(root: AccessibilityNodeInfo): String? {
+        val urlBarIds = listOf(
+            "com.android.chrome:id/url_bar",
+            "com.brave.browser:id/url_bar",
+            "org.mozilla.firefox:id/mozac_browser_toolbar_url_view",
+            "com.microsoft.emmx:id/url_bar",
+            "com.vivo.browser:id/url_bar",
+            "com.opera.browser:id/url_field"
+        )
+        for (id in urlBarIds) {
+            val nodes = root.findAccessibilityNodeInfosByViewId(id)
+            if (!nodes.isNullOrEmpty()) {
+                val txt = nodes[0].text?.toString()
+                if (!txt.isNullOrBlank()) return txt
+            }
+        }
+        return null
     }
 
     private fun isYouTubeShortsOpen(root: AccessibilityNodeInfo): Boolean {
@@ -171,7 +254,22 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         return false
     }
 
-    override fun onInterrupt() {
-        // Required override
+    private fun containsBoth(root: AccessibilityNodeInfo, first: String, anyOfSecond: List<String>): Boolean {
+        val allText = StringBuilder()
+        collectText(root, 0, allText)
+        val lower = allText.toString().lowercase()
+        return lower.contains(first) && anyOfSecond.any { lower.contains(it) }
     }
+
+    private fun collectText(node: AccessibilityNodeInfo, depth: Int, sb: StringBuilder) {
+        if (depth > 6) return
+        node.text?.let { sb.append(it).append(' ') }
+        node.contentDescription?.let { sb.append(it).append(' ') }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectText(child, depth + 1, sb)
+        }
+    }
+
+    override fun onInterrupt() {}
 }

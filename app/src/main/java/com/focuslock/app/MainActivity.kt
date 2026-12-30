@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,16 +21,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.focuslock.app.data.FocusDatabaseHelper
-import com.focuslock.app.data.FocusPrefs
-import com.focuslock.app.data.FocusSchedule
-import com.focuslock.app.data.InstalledAppInfo
+import androidx.core.graphics.drawable.toBitmap
+import com.focuslock.app.data.*
 import com.focuslock.app.service.FocusMonitorService
 import com.focuslock.app.util.PermissionHelper
 import com.focuslock.app.util.UsageStatsHelper
@@ -98,8 +100,8 @@ fun FocusLockApp(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.Schedule, contentDescription = "Schedule") },
-                    label = { Text("Schedule") }
+                    icon = { Icon(Icons.Default.Schedule, contentDescription = "Rules") },
+                    label = { Text("Rules") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
@@ -118,8 +120,8 @@ fun FocusLockApp(prefs: FocusPrefs, db: FocusDatabaseHelper) {
             when (selectedTab) {
                 0 -> FocusHomeScreen(prefs, db)
                 1 -> AppsManagerScreen(prefs, db)
-                2 -> SchedulesScreen(prefs, db)
-                3 -> PermissionsSetupScreen(prefs)
+                2 -> RulesAndWebScreen(prefs, db)
+                3 -> PermissionsAndGoalScreen(prefs)
             }
         }
     }
@@ -131,21 +133,37 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
     var isActive by remember { mutableStateOf(prefs.isFocusSessionActive()) }
     var remainingSec by remember { mutableLongStateOf(prefs.remainingSeconds()) }
     var selectedMinutes by remember { mutableIntStateOf(50) }
-    var strictMode by remember { mutableStateOf(prefs.strictModeEnabled) }
+    var selectedMode by remember { mutableStateOf(prefs.lockMode) }
     var blockShorts by remember { mutableStateOf(prefs.blockShortsEnabled) }
     var blockReels by remember { mutableStateOf(prefs.blockReelsEnabled) }
+    var blockWeb by remember { mutableStateOf(prefs.blockWebsitesEnabled) }
+    var blockNotifs by remember { mutableStateOf(prefs.blockNotificationsEnabled) }
     var todayStats by remember { mutableStateOf(db.getTodayStats()) }
+    var weeklyStats by remember { mutableStateOf(db.getLast7DaysStats()) }
     var streakDays by remember { mutableIntStateOf(db.getCurrentStreakDays()) }
     var showEmergencyDialog by remember { mutableStateOf(false) }
+
+    val isLocked = isActive && (prefs.lockMode == LockMode.STRICT || prefs.lockMode == LockMode.IRON)
 
     LaunchedEffect(Unit) {
         while (true) {
             isActive = prefs.isFocusSessionActive()
             remainingSec = prefs.remainingSeconds()
             todayStats = db.getTodayStats()
+            weeklyStats = db.getLast7DaysStats()
             streakDays = db.getCurrentStreakDays()
             delay(1000L)
         }
+    }
+
+    fun startSession(mins: Int, mode: LockMode, profileName: String) {
+        if (!PermissionHelper.isAccessibilityEnabled(context)) {
+            Toast.makeText(context, "पहले Setup टैब में Accessibility चालू करें", Toast.LENGTH_LONG).show()
+            return
+        }
+        prefs.startFocusSession(mins, mode, profileName)
+        FocusMonitorService.start(context)
+        isActive = true
     }
 
     LazyColumn(
@@ -155,17 +173,22 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Text(
-                text = "FocusLock",
-                fontSize = 28.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White
-            )
-            Text(
-                text = "Strict Distraction Blocker",
-                fontSize = 14.sp,
-                color = Color(0xFF94A3B8)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("FocusLock v2", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                    val daysLeft = prefs.daysLeftUntilTarget()
+                    Text(
+                        text = if (daysLeft != null) "${prefs.customGoalTitle} • $daysLeft दिन बाकी" else prefs.customGoalTitle,
+                        fontSize = 12.sp,
+                        color = Color(0xFFF59E0B),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
 
         // Stats Row
@@ -180,6 +203,28 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
             }
         }
 
+        // 1-Tap Study Profiles (Only when idle)
+        if (!isActive) {
+            item {
+                Text("1-Tap Study Profiles", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color(0xFFCBD5E1))
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ProfileQuickCard("Deep Study", "90m • Strict", Color(0xFF0EA5E9), Modifier.weight(1f)) {
+                        startSession(90, LockMode.STRICT, "Deep Study")
+                    }
+                    ProfileQuickCard("Mock Test", "180m • Iron", Color(0xFFEF4444), Modifier.weight(1f)) {
+                        startSession(180, LockMode.IRON, "Mock Test")
+                    }
+                    ProfileQuickCard("Night Lock", "60m • Iron", Color(0xFF8B5CF6), Modifier.weight(1f)) {
+                        startSession(60, LockMode.IRON, "Night Sleep Lock")
+                    }
+                }
+            }
+        }
+
         // Main Timer Card
         item {
             Card(
@@ -188,63 +233,62 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     if (isActive) {
                         val h = remainingSec / 3600
                         val m = (remainingSec % 3600) / 60
                         val s = remainingSec % 60
-                        val timerText = if (h > 0) {
-                            String.format("%02d:%02d:%02d", h, m, s)
-                        } else {
-                            String.format("%02d:%02d", m, s)
-                        }
+                        val timerText = if (h > 0) String.format("%02d:%02d:%02d", h, m, s)
+                        else String.format("%02d:%02d", m, s)
+
                         Text(
-                            text = if (prefs.strictModeEnabled) "STRICT LOCK ACTIVE" else "FOCUS ACTIVE",
-                            color = Color(0xFF38BDF8),
+                            text = "${prefs.activeProfileName.uppercase()} • ${prefs.lockMode.title.uppercase()}",
+                            color = if (prefs.lockMode == LockMode.IRON) Color(0xFFEF4444) else Color(0xFF38BDF8),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = timerText,
-                            fontSize = 48.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
-                        )
-                        Spacer(Modifier.height(18.dp))
-                        if (prefs.strictModeEnabled) {
-                            OutlinedButton(
-                                onClick = { showEmergencyDialog = true },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Emergency Math Unlock")
+                        Text(timerText, fontSize = 48.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                        Spacer(Modifier.height(16.dp))
+
+                        when (prefs.lockMode) {
+                            LockMode.IRON -> {
+                                Text(
+                                    "Iron Lock सक्रिय है — टाइमर पूरा होने से पहले बंद नहीं होगा।",
+                                    color = Color(0xFFF59E0B),
+                                    fontSize = 12.sp
+                                )
                             }
-                        } else {
-                            Button(
-                                onClick = {
-                                    prefs.stopFocusSession()
-                                    FocusMonitorService.stop(context)
-                                    isActive = false
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Stop Session", color = Color.White)
+                            LockMode.STRICT -> {
+                                OutlinedButton(
+                                    onClick = { showEmergencyDialog = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Emergency Math Unlock")
+                                }
+                            }
+                            LockMode.NORMAL -> {
+                                Button(
+                                    onClick = {
+                                        prefs.stopFocusSession()
+                                        FocusMonitorService.stop(context)
+                                        isActive = false
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Stop Session", color = Color.White)
+                                }
                             }
                         }
                     } else {
-                        Text(
-                            text = "Deep Focus Timer चुनें",
-                            color = Color(0xFFCBD5E1),
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(Modifier.height(14.dp))
+                        Text("Custom Focus Timer", color = Color(0xFFCBD5E1), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(12.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             listOf(25, 50, 90, 120).forEach { mins ->
                                 FilterChip(
@@ -255,60 +299,42 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                                 )
                             }
                         }
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column {
-                                Text("Strict Mode (Unbreakable)", fontWeight = FontWeight.Bold)
-                                Text(
-                                    "बीच में बंद नहीं होगा + Settings लॉक",
-                                    fontSize = 12.sp,
-                                    color = Color(0xFF94A3B8)
+                            LockMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = selectedMode == mode,
+                                    onClick = { selectedMode = mode },
+                                    label = { Text(mode.title, fontSize = 12.sp) },
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
-                            Switch(
-                                checked = strictMode,
-                                onCheckedChange = {
-                                    strictMode = it
-                                    prefs.strictModeEnabled = it
-                                }
-                            )
                         }
-                        Spacer(Modifier.height(16.dp))
+                        Text(selectedMode.subtitle, fontSize = 12.sp, color = Color(0xFF94A3B8))
+                        Spacer(Modifier.height(14.dp))
                         Button(
-                            onClick = {
-                                if (!PermissionHelper.isAccessibilityEnabled(context)) {
-                                    Toast.makeText(
-                                        context,
-                                        "पहले Setup टैब में Accessibility चालू करें",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                    return@Button
-                                }
-                                prefs.startFocusSession(selectedMinutes, strictMode)
-                                FocusMonitorService.start(context)
-                                isActive = true
-                            },
+                            onClick = { startSession(selectedMinutes, selectedMode, "Custom Focus") },
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp)
+                                .height(50.dp)
                         ) {
-                            Text(
-                                text = "Start ${selectedMinutes}m Focus Lock",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp
-                            )
+                            Text("Start ${selectedMinutes}m (${selectedMode.title})", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
                     }
                 }
             }
         }
 
-        // Shorts & Reels Blocker Card
+        // 7-Day Weekly Focus Chart
+        item {
+            WeeklyFocusChartCard(weeklyStats)
+        }
+
+        // Smart Controls Card
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
@@ -316,46 +342,19 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Short-Form Video Blocker",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    )
-                    Text(
-                        text = "YouTube के लेक्चर चलते रहेंगे, सिर्फ़ Shorts/Reels ब्लॉक होंगे",
-                        fontSize = 12.sp,
-                        color = Color(0xFF94A3B8)
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Block YouTube Shorts")
-                        Switch(
-                            checked = blockShorts,
-                            enabled = !(isActive && prefs.strictModeEnabled),
-                            onCheckedChange = {
-                                blockShorts = it
-                                prefs.blockShortsEnabled = it
-                            }
-                        )
+                    Text("Smart Distraction Shields", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Spacer(Modifier.height(8.dp))
+                    ToggleRow("Block YouTube Shorts", blockShorts, !isLocked) {
+                        blockShorts = it; prefs.blockShortsEnabled = it
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Block Instagram Reels")
-                        Switch(
-                            checked = blockReels,
-                            enabled = !(isActive && prefs.strictModeEnabled),
-                            onCheckedChange = {
-                                blockReels = it
-                                prefs.blockReelsEnabled = it
-                            }
-                        )
+                    ToggleRow("Block Instagram Reels", blockReels, !isLocked) {
+                        blockReels = it; prefs.blockReelsEnabled = it
+                    }
+                    ToggleRow("Chrome Website Blocker", blockWeb, !isLocked) {
+                        blockWeb = it; prefs.blockWebsitesEnabled = it
+                    }
+                    ToggleRow("Hide Distracting Notifications", blockNotifs, !isLocked) {
+                        blockNotifs = it; prefs.blockNotificationsEnabled = it
                     }
                 }
             }
@@ -373,6 +372,89 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                 Toast.makeText(context, "Focus Session Unlocked", Toast.LENGTH_SHORT).show()
             }
         )
+    }
+}
+
+@Composable
+fun ProfileQuickCard(
+    title: String,
+    subtitle: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Card(
+        onClick = onClick,
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(accent)
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color.White)
+            Text(subtitle, fontSize = 11.sp, color = Color(0xFF94A3B8))
+        }
+    }
+}
+
+@Composable
+fun WeeklyFocusChartCard(stats: List<DailyStats>) {
+    val maxMin = (stats.maxOfOrNull { it.focusMinutes } ?: 60).coerceAtLeast(30)
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("7-Day Focus Graph (मिनट)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(110.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                stats.forEach { day ->
+                    val frac = (day.focusMinutes.toFloat() / maxMin.toFloat()).coerceIn(0.06f, 1f)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Bottom,
+                        modifier = Modifier.fillMaxHeight()
+                    ) {
+                        Text("${day.focusMinutes}", fontSize = 10.sp, color = Color(0xFF94A3B8))
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(22.dp)
+                                .fillMaxHeight(frac * 0.72f)
+                                .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                                .background(if (day.focusMinutes > 0) Color(0xFF38BDF8) else Color(0xFF1E293B))
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(day.dayLabel, fontSize = 11.sp, color = Color(0xFFCBD5E1))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ToggleRow(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, fontSize = 14.sp)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onChange)
     }
 }
 
@@ -413,10 +495,7 @@ fun EmergencyMathUnlockDialog(onDismiss: () -> Unit, onUnlocked: () -> Unit) {
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = input,
-                    onValueChange = {
-                        input = it
-                        error = false
-                    },
+                    onValueChange = { input = it; error = false },
                     label = { Text("उत्तर लिखें") },
                     isError = error,
                     singleLine = true
@@ -425,18 +504,10 @@ fun EmergencyMathUnlockDialog(onDismiss: () -> Unit, onUnlocked: () -> Unit) {
         },
         confirmButton = {
             Button(onClick = {
-                if (input.trim().toIntOrNull() == expected) {
-                    onUnlocked()
-                } else {
-                    error = true
-                }
-            }) {
-                Text("Unlock")
-            }
+                if (input.trim().toIntOrNull() == expected) onUnlocked() else error = true
+            }) { Text("Unlock") }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
 
@@ -445,16 +516,19 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
+    var iconCache by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
-    val strictLocked = prefs.isFocusSessionActive() && prefs.strictModeEnabled
+    val strictLocked = prefs.isStrictOrIronActive()
 
     fun reloadApps() {
         val pm = context.packageManager
         val blockedSet = db.getBlockedPackageSet()
+        val mindfulSet = db.getMindfulPackageSet()
         val limits = db.getDailyLimitsMap()
         val usageMap = UsageStatsHelper.getTodayUsageMinutesMap(context)
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = pm.queryIntentActivities(launcherIntent, 0)
+        val icons = mutableMapOf<String, ImageBitmap>()
         val list = resolved
             .map { it.activityInfo.packageName }
             .distinct()
@@ -463,16 +537,25 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                 runCatching {
                     val ai = pm.getApplicationInfo(pkg, 0)
                     val label = pm.getApplicationLabel(ai).toString()
+                    runCatching {
+                        icons[pkg] = pm.getApplicationIcon(pkg).toBitmap(64, 64).asImageBitmap()
+                    }
                     InstalledAppInfo(
                         packageName = pkg,
                         appName = label,
                         isBlocked = pkg in blockedSet,
+                        mindfulDelay = pkg in mindfulSet,
                         dailyLimitMinutes = limits[pkg] ?: 0,
                         todayUsageMinutes = usageMap[pkg] ?: 0
                     )
                 }.getOrNull()
             }
-            .sortedWith(compareByDescending<InstalledAppInfo> { it.isBlocked }.thenBy { it.appName.lowercase() })
+            .sortedWith(
+                compareByDescending<InstalledAppInfo> { it.isBlocked }
+                    .thenByDescending { it.mindfulDelay }
+                    .thenBy { it.appName.lowercase() }
+            )
+        iconCache = icons
         apps = list
         loading = false
     }
@@ -490,13 +573,9 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
             .fillMaxSize()
             .padding(16.dp)
     ) {
-        Text("Blocked Apps & Daily Limits", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("Apps, Mindful Delay & Limits", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         if (strictLocked) {
-            Text(
-                "Strict Mode चालू है — अभी ब्लॉक्ड ऐप्स हटाए नहीं जा सकते।",
-                color = Color(0xFFF59E0B),
-                fontSize = 12.sp
-            )
+            Text("Strict/Iron Mode चालू है — ब्लॉक्ड ऐप्स अभी हटाए नहीं जा सकते।", color = Color(0xFFF59E0B), fontSize = 12.sp)
         }
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(
@@ -509,9 +588,7 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
         Spacer(Modifier.height(12.dp))
 
         if (loading) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(filtered, key = { it.packageName }) { app ->
@@ -519,16 +596,26 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
+                        Column(modifier = Modifier.padding(12.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val bmp = iconCache[app.packageName]
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp,
+                                        contentDescription = app.appName,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(app.appName, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                     Text(
-                                        "आज का उपयोग: ${app.todayUsageMinutes}m • लिमिट: ${
+                                        "आज: ${app.todayUsageMinutes}m • लिमिट: ${
                                             if (app.dailyLimitMinutes > 0) "${app.dailyLimitMinutes}m" else "None"
                                         }",
                                         fontSize = 12.sp,
@@ -539,22 +626,31 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                                     checked = app.isBlocked,
                                     enabled = !(strictLocked && app.isBlocked),
                                     onCheckedChange = { checked ->
-                                        db.setAppRule(app.packageName, app.appName, checked, app.dailyLimitMinutes)
+                                        db.setAppRule(app.packageName, app.appName, checked, app.mindfulDelay, app.dailyLimitMinutes)
                                         reloadApps()
                                     }
                                 )
                             }
                             Spacer(Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(
+                                    selected = app.mindfulDelay,
+                                    enabled = !strictLocked,
+                                    onClick = {
+                                        db.setAppRule(app.packageName, app.appName, app.isBlocked, !app.mindfulDelay, app.dailyLimitMinutes)
+                                        reloadApps()
+                                    },
+                                    label = { Text("10s Delay", fontSize = 11.sp) }
+                                )
                                 listOf(0, 15, 30, 60).forEach { limit ->
                                     FilterChip(
                                         selected = app.dailyLimitMinutes == limit,
                                         enabled = !strictLocked,
                                         onClick = {
-                                            db.setAppRule(app.packageName, app.appName, app.isBlocked, limit)
+                                            db.setAppRule(app.packageName, app.appName, app.isBlocked, app.mindfulDelay, limit)
                                             reloadApps()
                                         },
-                                        label = { Text(if (limit == 0) "No Limit" else "${limit}m/d", fontSize = 11.sp) }
+                                        label = { Text(if (limit == 0) "∞" else "${limit}m", fontSize = 11.sp) }
                                     )
                                 }
                             }
@@ -567,66 +663,121 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
 }
 
 @Composable
-fun SchedulesScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
+fun RulesAndWebScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
     var schedules by remember { mutableStateOf(db.getSchedules()) }
-    var showAddDialog by remember { mutableStateOf(false) }
-    val strictLocked = prefs.isFocusSessionActive() && prefs.strictModeEnabled
+    var websites by remember { mutableStateOf(db.getBlockedWebsites()) }
+    var showAddSchedule by remember { mutableStateOf(false) }
+    var newDomain by remember { mutableStateOf("") }
+    val strictLocked = prefs.isStrictOrIronActive()
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Auto Study Schedules", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Button(onClick = { showAddDialog = true }) {
-                Text("+ Add")
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Auto Study Schedules", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Button(onClick = { showAddSchedule = true }) { Text("+ Add") }
             }
         }
-        Spacer(Modifier.height(12.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(schedules, key = { it.id }) { s ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
-                    shape = RoundedCornerShape(16.dp)
+
+        items(schedules, key = { it.id }) { s ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(s.name, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text(
-                                String.format(
-                                    "%02d:%02d — %02d:%02d",
-                                    s.startHour, s.startMinute, s.endHour, s.endMinute
-                                ),
-                                color = Color(0xFF38BDF8),
-                                fontSize = 14.sp
-                            )
-                        }
-                        Switch(
-                            checked = s.enabled,
-                            enabled = !(strictLocked && s.enabled),
-                            onCheckedChange = { enabled ->
-                                db.toggleSchedule(s.id, enabled)
-                                schedules = db.getSchedules()
-                            }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(s.name, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(
+                            String.format("%02d:%02d — %02d:%02d", s.startHour, s.startMinute, s.endHour, s.endMinute),
+                            color = Color(0xFF38BDF8),
+                            fontSize = 13.sp
                         )
-                        if (!strictLocked) {
-                            IconButton(onClick = {
-                                db.deleteSchedule(s.id)
-                                schedules = db.getSchedules()
-                            }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFEF4444))
-                            }
+                    }
+                    Switch(
+                        checked = s.enabled,
+                        enabled = !(strictLocked && s.enabled),
+                        onCheckedChange = {
+                            db.toggleSchedule(s.id, it)
+                            schedules = db.getSchedules()
+                        }
+                    )
+                    if (!strictLocked) {
+                        IconButton(onClick = {
+                            db.deleteSchedule(s.id)
+                            schedules = db.getSchedules()
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFEF4444))
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Spacer(Modifier.height(6.dp))
+            Text("Chrome Website Blocker", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = newDomain,
+                    onValueChange = { newDomain = it },
+                    placeholder = { Text("जैसे: instagram.com") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(onClick = {
+                    if (newDomain.isNotBlank()) {
+                        db.addBlockedWebsite(newDomain)
+                        newDomain = ""
+                        websites = db.getBlockedWebsites()
+                    }
+                }) { Text("Add") }
+            }
+        }
+
+        items(websites, key = { it.first }) { (domain, enabled) ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(domain, modifier = Modifier.weight(1f), fontSize = 14.sp)
+                    Switch(
+                        checked = enabled,
+                        enabled = !(strictLocked && enabled),
+                        onCheckedChange = {
+                            db.toggleBlockedWebsite(domain, it)
+                            websites = db.getBlockedWebsites()
+                        }
+                    )
+                    if (!strictLocked) {
+                        IconButton(onClick = {
+                            db.deleteBlockedWebsite(domain)
+                            websites = db.getBlockedWebsites()
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Remove", tint = Color(0xFFEF4444))
                         }
                     }
                 }
@@ -634,12 +785,12 @@ fun SchedulesScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
         }
     }
 
-    if (showAddDialog) {
+    if (showAddSchedule) {
         var name by remember { mutableStateOf("JEE Study Slot") }
         var startH by remember { mutableStateOf("09") }
         var endH by remember { mutableStateOf("12") }
         AlertDialog(
-            onDismissRequest = { showAddDialog = false },
+            onDismissRequest = { showAddSchedule = false },
             title = { Text("नया शेड्यूल जोड़ें") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -654,30 +805,33 @@ fun SchedulesScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                     val eh = endH.toIntOrNull()?.coerceIn(0, 23) ?: 12
                     db.addSchedule(FocusSchedule(name = name.ifBlank { "Study" }, startHour = sh, startMinute = 0, endHour = eh, endMinute = 0, enabled = true))
                     schedules = db.getSchedules()
-                    showAddDialog = false
+                    showAddSchedule = false
                 }) { Text("Save") }
             },
-            dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) { Text("Cancel") }
-            }
+            dismissButton = { TextButton(onClick = { showAddSchedule = false }) { Text("Cancel") } }
         )
     }
 }
 
 @Composable
-fun PermissionsSetupScreen(prefs: FocusPrefs) {
+fun PermissionsAndGoalScreen(prefs: FocusPrefs) {
     val context = LocalContext.current
     var accessOk by remember { mutableStateOf(PermissionHelper.isAccessibilityEnabled(context)) }
     var usageOk by remember { mutableStateOf(PermissionHelper.isUsageStatsGranted(context)) }
     var overlayOk by remember { mutableStateOf(PermissionHelper.isOverlayGranted(context)) }
+    var notifOk by remember { mutableStateOf(PermissionHelper.isNotificationListenerGranted(context)) }
     var adminOk by remember { mutableStateOf(PermissionHelper.isDeviceAdminActive(context)) }
     var batteryOk by remember { mutableStateOf(PermissionHelper.isBatteryOptimizationIgnored(context)) }
+    var alwaysGuard by remember { mutableStateOf(prefs.alwaysOnAntiUninstall) }
+    var goalText by remember { mutableStateOf(prefs.customGoalTitle) }
+    var targetDate by remember { mutableStateOf(prefs.targetDateIso) }
 
     LaunchedEffect(Unit) {
         while (true) {
             accessOk = PermissionHelper.isAccessibilityEnabled(context)
             usageOk = PermissionHelper.isUsageStatsGranted(context)
             overlayOk = PermissionHelper.isOverlayGranted(context)
+            notifOk = PermissionHelper.isNotificationListenerGranted(context)
             adminOk = PermissionHelper.isDeviceAdminActive(context)
             batteryOk = PermissionHelper.isBatteryOptimizationIgnored(context)
             delay(1500L)
@@ -691,70 +845,103 @@ fun PermissionsSetupScreen(prefs: FocusPrefs) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("Permissions & Vivo Setup", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text(
-                "Strict Mode सही से चलने के लिए नीचे की सभी सेटिंग चालू करें:",
-                fontSize = 13.sp,
-                color = Color(0xFF94A3B8)
-            )
+            Text("Custom Goal & Lock Screen", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = goalText,
+                        onValueChange = { goalText = it },
+                        label = { Text("आपका लक्ष्य (Lock Screen पर दिखेगा)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = targetDate,
+                        onValueChange = { targetDate = it },
+                        label = { Text("Target Date (YYYY-MM-DD)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            prefs.customGoalTitle = goalText.ifBlank { "Stay Focused" }
+                            prefs.targetDateIso = targetDate.trim()
+                            Toast.makeText(context, "Goal Saved!", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Save Goal") }
+                }
+            }
         }
 
         item {
-            PermissionRow(
-                title = "1. Accessibility Service (सबसे ज़रूरी)",
-                subtitle = "ऐप्स, Shorts/Reels और Settings ब्लॉक करने के लिए",
-                granted = accessOk,
-                onClick = { PermissionHelper.openAccessibilitySettings(context) }
-            )
-        }
-        item {
-            PermissionRow(
-                title = "2. Usage Access",
-                subtitle = "Daily App Limits और स्क्रीन टाइम ट्रैक करने के लिए",
-                granted = usageOk,
-                onClick = { PermissionHelper.openUsageStatsSettings(context) }
-            )
-        }
-        item {
-            PermissionRow(
-                title = "3. Display Over Other Apps",
-                subtitle = "तुरंत फुल-स्क्रीन ब्लॉक स्क्रीन दिखाने के लिए",
-                granted = overlayOk,
-                onClick = { PermissionHelper.openOverlaySettings(context) }
-            )
-        }
-        item {
-            PermissionRow(
-                title = "4. Device Admin (Anti-Uninstall)",
-                subtitle = "Strict Mode में ऐप को Uninstall होने से रोकने के लिए",
-                granted = adminOk,
-                onClick = { PermissionHelper.openDeviceAdminActivation(context) }
-            )
-        }
-        item {
-            PermissionRow(
-                title = "5. Battery Unrestricted (Vivo ज़रूरी)",
-                subtitle = "बैकग्राउंड में FocusLock को बंद होने से बचाएँ",
-                granted = batteryOk,
-                onClick = { PermissionHelper.openBatteryOptimizationSettings(context) }
-            )
-        }
-        item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B)),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text("Vivo / Funtouch OS टिप्स:", fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "• Settings > Apps > FocusLock > Battery > Unrestricted चुनें।\n" +
-                            "• Settings > Apps > FocusLock > Autostart चालू करें।\n" +
-                            "• Recent Apps में FocusLock को नीचे खींचकर Lock कर दें।",
-                        fontSize = 13.sp,
-                        color = Color(0xFFE2E8F0)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("24×7 Super Anti-Uninstall Guard", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            "Device Admin के बिना भी Vivo पर Uninstall/Settings ब्लॉक रखेगा",
+                            fontSize = 12.sp,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                    Switch(
+                        checked = alwaysGuard,
+                        enabled = !prefs.isStrictOrIronActive(),
+                        onCheckedChange = {
+                            alwaysGuard = it
+                            prefs.alwaysOnAntiUninstall = it
+                        }
                     )
                 }
+            }
+        }
+
+        item {
+            Text("Permissions (Vivo Setup)", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        }
+
+        item {
+            PermissionRow("1. Accessibility Service (सबसे ज़रूरी)", "Apps, Shorts, Chrome, Anti-Uninstall", accessOk) {
+                PermissionHelper.openAccessibilitySettings(context)
+            }
+        }
+        item {
+            PermissionRow("2. Usage Access", "Daily Limits और Screen Time", usageOk) {
+                PermissionHelper.openUsageStatsSettings(context)
+            }
+        }
+        item {
+            PermissionRow("3. Display Over Other Apps", "Full-Screen Lock & 10s Mindful Delay", overlayOk) {
+                PermissionHelper.openOverlaySettings(context)
+            }
+        }
+        item {
+            PermissionRow("4. Notification Access", "Focus के दौरान Distracting Notifications छिपाएँ", notifOk) {
+                PermissionHelper.openNotificationListenerSettings(context)
+            }
+        }
+        item {
+            PermissionRow("5. Battery Unrestricted (Vivo)", "बैकग्राउंड में बंद होने से रोकें", batteryOk) {
+                PermissionHelper.openBatteryOptimizationSettings(context)
+            }
+        }
+        item {
+            PermissionRow("6. Device Admin (Optional)", "Extra Anti-Uninstall सुरक्षा", adminOk) {
+                PermissionHelper.openDeviceAdminActivation(context)
             }
         }
     }
@@ -783,9 +970,7 @@ fun PermissionRow(title: String, subtitle: String, granted: Boolean, onClick: ()
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (granted) Color(0xFF10B981) else Color(0xFF38BDF8)
                 )
-            ) {
-                Text(if (granted) "Active" else "Enable")
-            }
+            ) { Text(if (granted) "Active" else "Enable") }
         }
     }
 }
