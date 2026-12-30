@@ -8,6 +8,7 @@ import com.focuslock.app.data.FocusDatabaseHelper
 import com.focuslock.app.data.FocusPrefs
 import com.focuslock.app.ui.BlockOverlayActivity
 import com.focuslock.app.ui.MindfulDelayActivity
+import com.focuslock.app.util.AdultWebsiteBlocker
 import com.focuslock.app.util.UsageStatsHelper
 
 class FocusBlockerAccessibilityService : AccessibilityService() {
@@ -29,14 +30,7 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         "com.vivo.abe"
     )
 
-    private val browserPackages = setOf(
-        "com.android.chrome",
-        "com.brave.browser",
-        "org.mozilla.firefox",
-        "com.microsoft.emmx",
-        "com.vivo.browser",
-        "com.opera.browser"
-    )
+    private val browserPackages = AdultWebsiteBlocker.supportedBrowsers
 
     private val antiTamperKeywords = listOf(
         "focuslock",
@@ -48,6 +42,9 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         "date & time",
         "set time",
         "developer options",
+        "private dns",
+        "प्राइवेट dns",
+        "निजी dns",
         "बंद करें",
         "हटाएं",
         "अनइंस्टॉल"
@@ -88,6 +85,29 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
                     performGlobalAction(GLOBAL_ACTION_BACK)
                     triggerBlock(pkg, "Super Anti-Uninstall Guard Active")
                     return
+                }
+            }
+        }
+
+        // 1.5 Permanent 24x7 Adult Website Shield (ALWAYS ON — ignores timer & toggles!)
+        if (pkg in browserPackages) {
+            val root = rootInActiveWindow
+            if (root != null) {
+                val url = extractBrowserUrl(root)
+                if (!url.isNullOrBlank()) {
+                    val adultReason = AdultWebsiteBlocker.findBlockedReason(url)
+                    if (adultReason != null) {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        triggerBlock(pkg, "Permanent Adult Shield ($adultReason)")
+                        return
+                    }
+                    val lowerUrl = url.lowercase()
+                    val permanentMatched = db.getPermanentBlockedDomains().firstOrNull { lowerUrl.contains(it) }
+                    if (permanentMatched != null) {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        triggerBlock(pkg, "Permanently Blocked: $permanentMatched")
+                        return
+                    }
                 }
             }
         }
@@ -197,15 +217,7 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
     }
 
     private fun extractBrowserUrl(root: AccessibilityNodeInfo): String? {
-        val urlBarIds = listOf(
-            "com.android.chrome:id/url_bar",
-            "com.brave.browser:id/url_bar",
-            "org.mozilla.firefox:id/mozac_browser_toolbar_url_view",
-            "com.microsoft.emmx:id/url_bar",
-            "com.vivo.browser:id/url_bar",
-            "com.opera.browser:id/url_field"
-        )
-        for (id in urlBarIds) {
+        for (id in AdultWebsiteBlocker.urlBarViewIds) {
             val nodes = root.findAccessibilityNodeInfosByViewId(id)
             if (!nodes.isNullOrEmpty()) {
                 val txt = nodes[0].text?.toString()

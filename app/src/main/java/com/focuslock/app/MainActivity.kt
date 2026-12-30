@@ -353,6 +353,21 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                     ToggleRow("Chrome Website Blocker", blockWeb, !isLocked) {
                         blockWeb = it; prefs.blockWebsitesEnabled = it
                     }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Permanent Adult Website Shield", fontSize = 14.sp, color = Color(0xFFFCA5A5))
+                        Text(
+                            "ALWAYS ON",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFEF4444)
+                        )
+                    }
                     ToggleRow("Hide Distracting Notifications", blockNotifs, !isLocked) {
                         blockNotifs = it; prefs.blockNotificationsEnabled = it
                     }
@@ -665,7 +680,7 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
 @Composable
 fun RulesAndWebScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
     var schedules by remember { mutableStateOf(db.getSchedules()) }
-    var websites by remember { mutableStateOf(db.getBlockedWebsites()) }
+    var websites by remember { mutableStateOf(db.getBlockedWebsitesDetailed()) }
     var showAddSchedule by remember { mutableStateOf(false) }
     var newDomain by remember { mutableStateOf("") }
     val strictLocked = prefs.isStrictOrIronActive()
@@ -728,33 +743,84 @@ fun RulesAndWebScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
 
         item {
             Spacer(Modifier.height(6.dp))
-            Text("Chrome Website Blocker", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B1218)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedTextField(
-                    value = newDomain,
-                    onValueChange = { newDomain = it },
-                    placeholder = { Text("जैसे: instagram.com") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Button(onClick = {
-                    if (newDomain.isNotBlank()) {
-                        db.addBlockedWebsite(newDomain)
-                        newDomain = ""
-                        websites = db.getBlockedWebsites()
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = "Locked",
+                        tint = Color(0xFFEF4444),
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Permanent Adult Shield (24×7)",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = Color(0xFFFCA5A5)
+                        )
+                        Text(
+                            "Always ON — टाइमर बंद होने पर भी सभी ब्राउज़रों में adult sites और searches ब्लॉक रहेंगी। इसे ऑफ़ या डिलीट नहीं किया जा सकता।",
+                            fontSize = 12.sp,
+                            color = Color(0xFFE2E8F0)
+                        )
                     }
-                }) { Text("Add") }
+                }
             }
         }
 
-        items(websites, key = { it.first }) { (domain, enabled) ->
+        item {
+            Spacer(Modifier.height(6.dp))
+            Text("Website Blocker (All Browsers)", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = newDomain,
+                onValueChange = { newDomain = it },
+                placeholder = { Text("जैसे: instagram.com या custom site") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        if (newDomain.isNotBlank()) {
+                            db.addBlockedWebsite(newDomain)
+                            newDomain = ""
+                            websites = db.getBlockedWebsitesDetailed()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Add Normal") }
+                Button(
+                    onClick = {
+                        if (newDomain.isNotBlank()) {
+                            db.addPermanentWebsite(newDomain)
+                            newDomain = ""
+                            websites = db.getBlockedWebsitesDetailed()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                    modifier = Modifier.weight(1f)
+                ) { Text("Lock Forever") }
+            }
+        }
+
+        items(websites, key = { it.first }) { (domain, enabled, isPermanent) ->
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isPermanent) Color(0xFF23131A) else Color(0xFF131B31)
+                ),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Row(
@@ -763,21 +829,34 @@ fun RulesAndWebScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(domain, modifier = Modifier.weight(1f), fontSize = 14.sp)
-                    Switch(
-                        checked = enabled,
-                        enabled = !(strictLocked && enabled),
-                        onCheckedChange = {
-                            db.toggleBlockedWebsite(domain, it)
-                            websites = db.getBlockedWebsites()
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(domain, fontSize = 14.sp, fontWeight = if (isPermanent) FontWeight.Bold else FontWeight.Normal)
+                        if (isPermanent) {
+                            Text("Permanently Locked", fontSize = 11.sp, color = Color(0xFFFCA5A5))
                         }
-                    )
-                    if (!strictLocked) {
-                        IconButton(onClick = {
-                            db.deleteBlockedWebsite(domain)
-                            websites = db.getBlockedWebsites()
-                        }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Remove", tint = Color(0xFFEF4444))
+                    }
+                    if (isPermanent) {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = "Permanent",
+                            tint = Color(0xFFEF4444)
+                        )
+                    } else {
+                        Switch(
+                            checked = enabled,
+                            enabled = !(strictLocked && enabled),
+                            onCheckedChange = {
+                                db.toggleBlockedWebsite(domain, it)
+                                websites = db.getBlockedWebsitesDetailed()
+                            }
+                        )
+                        if (!strictLocked) {
+                            IconButton(onClick = {
+                                db.deleteBlockedWebsite(domain)
+                                websites = db.getBlockedWebsitesDetailed()
+                            }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Remove", tint = Color(0xFFEF4444))
+                            }
                         }
                     }
                 }
@@ -893,7 +972,7 @@ fun PermissionsAndGoalScreen(prefs: FocusPrefs) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("24×7 Super Anti-Uninstall Guard", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Text(
-                            "Device Admin के बिना भी Vivo पर Uninstall/Settings ब्लॉक रखेगा",
+                            "Device Admin के बिना भी Uninstall, Settings और Private DNS छेड़छाड़ ब्लॉक रखेगा",
                             fontSize = 12.sp,
                             color = Color(0xFF94A3B8)
                         )

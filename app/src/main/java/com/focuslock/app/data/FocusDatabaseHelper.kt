@@ -10,7 +10,7 @@ import java.util.Date
 import java.util.Locale
 
 class FocusDatabaseHelper(context: Context) :
-    SQLiteOpenHelper(context, "focuslock.db", null, 2) {
+    SQLiteOpenHelper(context, "focuslock.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -53,7 +53,8 @@ class FocusDatabaseHelper(context: Context) :
             """
             CREATE TABLE IF NOT EXISTS blocked_websites (
                 domain TEXT PRIMARY KEY,
-                enabled INTEGER NOT NULL DEFAULT 1
+                enabled INTEGER NOT NULL DEFAULT 1,
+                is_permanent INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -129,6 +130,11 @@ class FocusDatabaseHelper(context: Context) :
                 db.insertWithOnConflict("blocked_websites", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
             }
         }
+        if (oldVersion < 3) {
+            runCatching {
+                db.execSQL("ALTER TABLE blocked_websites ADD COLUMN is_permanent INTEGER NOT NULL DEFAULT 0")
+            }
+        }
     }
 
     // --- Blocked Apps, Mindful Delay & Daily Limits ---
@@ -193,7 +199,7 @@ class FocusDatabaseHelper(context: Context) :
     fun getBlockedWebsites(): List<Pair<String, Boolean>> {
         val list = mutableListOf<Pair<String, Boolean>>()
         readableDatabase.rawQuery(
-            "SELECT domain, enabled FROM blocked_websites ORDER BY domain ASC",
+            "SELECT domain, enabled FROM blocked_websites ORDER BY is_permanent DESC, domain ASC",
             null
         ).use { c ->
             while (c.moveToNext()) list.add(c.getString(0) to (c.getInt(1) == 1))
@@ -201,10 +207,34 @@ class FocusDatabaseHelper(context: Context) :
         return list
     }
 
+    fun getBlockedWebsitesDetailed(): List<Triple<String, Boolean, Boolean>> {
+        val list = mutableListOf<Triple<String, Boolean, Boolean>>()
+        readableDatabase.rawQuery(
+            "SELECT domain, enabled, is_permanent FROM blocked_websites ORDER BY is_permanent DESC, domain ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(Triple(c.getString(0), c.getInt(1) == 1, c.getInt(2) == 1))
+            }
+        }
+        return list
+    }
+
+    fun getPermanentBlockedDomains(): Set<String> {
+        val result = mutableSetOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT domain FROM blocked_websites WHERE is_permanent = 1",
+            null
+        ).use { c ->
+            while (c.moveToNext()) result.add(c.getString(0).lowercase())
+        }
+        return result
+    }
+
     fun getActiveBlockedDomains(): List<String> {
         val list = mutableListOf<String>()
         readableDatabase.rawQuery(
-            "SELECT domain FROM blocked_websites WHERE enabled = 1",
+            "SELECT domain FROM blocked_websites WHERE enabled = 1 OR is_permanent = 1",
             null
         ).use { c ->
             while (c.moveToNext()) list.add(c.getString(0).lowercase())
@@ -212,27 +242,53 @@ class FocusDatabaseHelper(context: Context) :
         return list
     }
 
-    fun addBlockedWebsite(domain: String) {
-        val clean = domain.trim().lowercase()
+    private fun cleanDomain(domain: String): String {
+        return domain.trim().lowercase()
             .removePrefix("https://")
             .removePrefix("http://")
             .removePrefix("www.")
             .trimEnd('/')
+    }
+
+    fun addBlockedWebsite(domain: String) {
+        val clean = cleanDomain(domain)
         if (clean.isBlank()) return
         val cv = ContentValues().apply {
             put("domain", clean)
             put("enabled", 1)
+            put("is_permanent", 0)
+        }
+        // Do not downgrade an already permanent website
+        writableDatabase.insertWithOnConflict("blocked_websites", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    fun addPermanentWebsite(domain: String) {
+        val clean = cleanDomain(domain)
+        if (clean.isBlank()) return
+        val cv = ContentValues().apply {
+            put("domain", clean)
+            put("enabled", 1)
+            put("is_permanent", 1)
         }
         writableDatabase.insertWithOnConflict("blocked_websites", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     fun toggleBlockedWebsite(domain: String, enabled: Boolean) {
         val cv = ContentValues().apply { put("enabled", if (enabled) 1 else 0) }
-        writableDatabase.update("blocked_websites", cv, "domain = ?", arrayOf(domain))
+        writableDatabase.update(
+            "blocked_websites",
+            cv,
+            "domain = ? AND is_permanent = 0",
+            arrayOf(domain)
+        )
     }
 
     fun deleteBlockedWebsite(domain: String) {
-        writableDatabase.delete("blocked_websites", "domain = ?", arrayOf(domain))
+        writableDatabase.delete(
+            "blocked_websites",
+            "domain = ? AND is_permanent = 0",
+            arrayOf(domain)
+        )
     }
 
     // --- Schedules ---
