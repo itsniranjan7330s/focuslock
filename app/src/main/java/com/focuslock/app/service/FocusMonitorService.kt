@@ -22,7 +22,6 @@ class FocusMonitorService : Service() {
     private lateinit var prefs: FocusPrefs
     private lateinit var db: FocusDatabaseHelper
     private val handler = Handler(Looper.getMainLooper())
-    private var loggedMinutes = false
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -30,10 +29,31 @@ class FocusMonitorService : Service() {
                 updateNotification(prefs.remainingSeconds())
                 handler.postDelayed(this, 1000L)
             } else {
-                if (!loggedMinutes && prefs.focusDurationMinutes > 0) {
-                    db.addFocusMinutes(prefs.focusDurationMinutes)
-                    loggedMinutes = true
+                // Current phase ended!
+                if (!prefs.isBreakPhase && prefs.focusDurationMinutes > 0) {
+                    db.logCompletedSession(
+                        subject = prefs.activeSubject,
+                        minutes = prefs.focusDurationMinutes,
+                        modeTitle = prefs.lockMode.title
+                    )
                 }
+
+                if (prefs.pomodoroEnabled && prefs.pomodoroCyclesLeft > 1) {
+                    if (!prefs.isBreakPhase) {
+                        // Transition Study -> Break
+                        prefs.startBreakPhase()
+                        updateNotification(prefs.remainingSeconds())
+                        handler.postDelayed(this, 1000L)
+                        return
+                    } else {
+                        // Transition Break -> Next Study Cycle (auto re-lock!)
+                        prefs.startNextPomodoroStudyCycle()
+                        updateNotification(prefs.remainingSeconds())
+                        handler.postDelayed(this, 1000L)
+                        return
+                    }
+                }
+
                 prefs.stopFocusSession()
                 stopSelf()
             }
@@ -48,14 +68,9 @@ class FocusMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        loggedMinutes = false
         val notification = buildNotification(prefs.remainingSeconds())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -77,9 +92,7 @@ class FocusMonitorService : Service() {
             CHANNEL_ID,
             "FocusLock Active Session",
             NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "Keeps strict focus mode active in background"
-        }
+        ).apply { description = "Keeps strict focus mode and Pomodoro loop active" }
         nm.createNotificationChannel(channel)
     }
 
@@ -92,23 +105,28 @@ class FocusMonitorService : Service() {
         val h = remainingSec / 3600
         val m = (remainingSec % 3600) / 60
         val s = remainingSec % 60
-        val timeText = if (h > 0) {
-            String.format("%02d:%02d:%02d remaining", h, m, s)
-        } else {
-            String.format("%02d:%02d remaining", m, s)
-        }
+        val timeText = if (h > 0) String.format("%02d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
 
         val openIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
+            this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val title = if (prefs.isBreakPhase) {
+            "Pomodoro Break • Auto-Relock in $timeText"
+        } else {
+            "${prefs.activeSubject} (${prefs.lockMode.title}) • $timeText"
+        }
+        val body = if (prefs.pomodoroEnabled) {
+            "Cycles left: ${prefs.pomodoroCyclesLeft}"
+        } else {
+            prefs.activeProfileName
+        }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle("${prefs.activeProfileName} • ${prefs.lockMode.title}")
-            .setContentText(timeText)
+            .setContentTitle(title)
+            .setContentText(body)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
@@ -121,11 +139,8 @@ class FocusMonitorService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, FocusMonitorService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+            else context.startService(intent)
         }
 
         fun stop(context: Context) {

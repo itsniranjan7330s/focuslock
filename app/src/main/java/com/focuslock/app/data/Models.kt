@@ -5,8 +5,10 @@ data class InstalledAppInfo(
     val appName: String,
     val isBlocked: Boolean,
     val mindfulDelay: Boolean,
-    val dailyLimitMinutes: Int, // 0 = no daily limit
-    val todayUsageMinutes: Int
+    val dailyLimitMinutes: Int, // 0 = no daily time limit
+    val maxDailyOpens: Int,     // 0 = no daily open count limit
+    val todayUsageMinutes: Int,
+    val todayOpens: Int
 )
 
 data class FocusSchedule(
@@ -24,6 +26,19 @@ data class DailyStats(
     val dayLabel: String,
     val focusMinutes: Int,
     val blockedAttempts: Int
+)
+
+data class SubjectStat(
+    val subject: String,
+    val totalMinutes: Int
+)
+
+data class StudySessionLog(
+    val id: Long,
+    val subject: String,
+    val durationMinutes: Int,
+    val modeTitle: String,
+    val timeLabel: String
 )
 
 enum class LockMode(val code: Int, val title: String, val subtitle: String) {

@@ -1,4 +1,4 @@
-name: Build FocusLock v2 APK
+name: Build FocusLock v3.0 APK
 
 on:
   push:
@@ -27,9 +27,9 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
-      - name: Upload FocusLock v2 APK
+      - name: Upload FocusLock v3.0 APK
         uses: actions/upload-artifact@v4
         with:
-          name: FocusLock-v2-APK
+          name: FocusLock-v3-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30

@@ -8,7 +8,6 @@ import com.focuslock.app.data.FocusDatabaseHelper
 import com.focuslock.app.data.FocusPrefs
 import com.focuslock.app.ui.BlockOverlayActivity
 import com.focuslock.app.ui.MindfulDelayActivity
-import com.focuslock.app.util.AdultWebsiteBlocker
 import com.focuslock.app.util.UsageStatsHelper
 
 class FocusBlockerAccessibilityService : AccessibilityService() {
@@ -18,6 +17,7 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
     private var lastBlockTimestamp = 0L
     private var lastShortBlockTimestamp = 0L
     private var lastMindfulTimestamp = 0L
+    private var lastForegroundPkg: String? = null
 
     // Includes Vivo / Funtouch OS system packages for unbreakable anti-uninstall
     private val protectedSystemPackages = setOf(
@@ -30,7 +30,14 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         "com.vivo.abe"
     )
 
-    private val browserPackages = AdultWebsiteBlocker.supportedBrowsers
+    private val browserPackages = setOf(
+        "com.android.chrome",
+        "com.brave.browser",
+        "org.mozilla.firefox",
+        "com.microsoft.emmx",
+        "com.vivo.browser",
+        "com.opera.browser"
+    )
 
     private val antiTamperKeywords = listOf(
         "focuslock",
@@ -43,8 +50,7 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         "set time",
         "developer options",
         "private dns",
-        "प्राइवेट dns",
-        "निजी dns",
+        "dns",
         "बंद करें",
         "हटाएं",
         "अनइंस्टॉल"
@@ -65,7 +71,7 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         if (!::prefs.isInitialized) prefs = FocusPrefs(this)
         if (!::db.isInitialized) db = FocusDatabaseHelper(this)
 
-        val isSessionActive = prefs.isFocusSessionActive()
+        val isSessionActive = prefs.isActivelyBlockingSession()
         val activeSchedule = db.isAnyScheduleActiveNow()
         val guardActive = prefs.isStrictOrIronActive() ||
             (activeSchedule != null && prefs.alwaysOnAntiUninstall) ||
@@ -85,29 +91,6 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
                     performGlobalAction(GLOBAL_ACTION_BACK)
                     triggerBlock(pkg, "Super Anti-Uninstall Guard Active")
                     return
-                }
-            }
-        }
-
-        // 1.5 Permanent 24x7 Adult Website Shield (ALWAYS ON — ignores timer & toggles!)
-        if (pkg in browserPackages) {
-            val root = rootInActiveWindow
-            if (root != null) {
-                val url = extractBrowserUrl(root)
-                if (!url.isNullOrBlank()) {
-                    val adultReason = AdultWebsiteBlocker.findBlockedReason(url)
-                    if (adultReason != null) {
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                        triggerBlock(pkg, "Permanent Adult Shield ($adultReason)")
-                        return
-                    }
-                    val lowerUrl = url.lowercase()
-                    val permanentMatched = db.getPermanentBlockedDomains().firstOrNull { lowerUrl.contains(it) }
-                    if (permanentMatched != null) {
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                        triggerBlock(pkg, "Permanently Blocked: $permanentMatched")
-                        return
-                    }
                 }
             }
         }
@@ -136,6 +119,20 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
             }
         }
 
+        // 3b. App-Open Launch Count Limit (Counts real app switches)
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != lastForegroundPkg) {
+            lastForegroundPkg = pkg
+            val maxOpensMap = db.getMaxOpensMap()
+            val maxOpens = maxOpensMap[pkg]
+            if (maxOpens != null && maxOpens > 0) {
+                val count = db.incrementAndGetAppOpensToday(pkg)
+                if (count > maxOpens) {
+                    triggerBlock(pkg, "Daily Open Limit Reached ($maxOpens/$maxOpens opens)")
+                    return
+                }
+            }
+        }
+
         // 4. Mindful Delay (10-second friction + 5m/10m temporary pass)
         val mindfulSet = db.getMindfulPackageSet()
         if (pkg in mindfulSet && !prefs.hasActiveTempPass(pkg)) {
@@ -143,19 +140,41 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 5. Chrome / Browser Website Blocker
-        if (prefs.blockWebsitesEnabled && pkg in browserPackages) {
+        // 5. Browser Safe Content, Incognito & Website Blocker
+        if (pkg in browserPackages) {
             val root = rootInActiveWindow
             if (root != null) {
+                // 5a. Block Incognito / Private Browsing
+                if (prefs.blockIncognitoEnabled && isIncognitoOpen(root)) {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    triggerBlock(pkg, "Incognito Mode Blocked")
+                    return
+                }
+
                 val url = extractBrowserUrl(root)
                 if (!url.isNullOrBlank()) {
                     val lowerUrl = url.lowercase()
-                    val blockedDomains = db.getActiveBlockedDomains()
-                    val matched = blockedDomains.firstOrNull { lowerUrl.contains(it) }
-                    if (matched != null) {
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                        triggerBlock(pkg, "Website Blocked: $matched")
-                        return
+
+                    // 5b. Blocked Websites
+                    if (prefs.blockWebsitesEnabled) {
+                        val blockedDomains = db.getActiveBlockedDomains()
+                        val matchedDomain = blockedDomains.firstOrNull { lowerUrl.contains(it) }
+                        if (matchedDomain != null) {
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                            triggerBlock(pkg, "Website Blocked: $matchedDomain")
+                            return
+                        }
+                    }
+
+                    // 5c. Bad Content / Betting / Custom Keyword Blocker
+                    if (prefs.blockBadContentEnabled) {
+                        val keywords = db.getActiveBlockedKeywords()
+                        val matchedKw = keywords.firstOrNull { lowerUrl.contains(it) }
+                        if (matchedKw != null) {
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                            triggerBlock(pkg, "Unsafe Content Blocked")
+                            return
+                        }
                     }
                 }
             }
@@ -216,8 +235,27 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
         performGlobalAction(GLOBAL_ACTION_BACK)
     }
 
+
+    private fun isIncognitoOpen(root: AccessibilityNodeInfo): Boolean {
+        val sb = StringBuilder()
+        collectText(root, 0, sb)
+        val lower = sb.toString().lowercase()
+        return lower.contains("you've gone incognito") ||
+            lower.contains("incognito tab") ||
+            lower.contains("private browsing") ||
+            lower.contains("close all incognito")
+    }
+
     private fun extractBrowserUrl(root: AccessibilityNodeInfo): String? {
-        for (id in AdultWebsiteBlocker.urlBarViewIds) {
+        val urlBarIds = listOf(
+            "com.android.chrome:id/url_bar",
+            "com.brave.browser:id/url_bar",
+            "org.mozilla.firefox:id/mozac_browser_toolbar_url_view",
+            "com.microsoft.emmx:id/url_bar",
+            "com.vivo.browser:id/url_bar",
+            "com.opera.browser:id/url_field"
+        )
+        for (id in urlBarIds) {
             val nodes = root.findAccessibilityNodeInfosByViewId(id)
             if (!nodes.isNullOrEmpty()) {
                 val txt = nodes[0].text?.toString()
@@ -253,33 +291,16 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
     }
 
     private fun containsAntiTamperText(node: AccessibilityNodeInfo, depth: Int): Boolean {
-        val allText = StringBuilder()
-        collectText(node, 0, allText)
-        val lower = allText.toString().lowercase()
-
-        // 1. Sirf Private DNS settings ko block karein (adult filter bypass rokne ke liye)
-        if (lower.contains("private dns") ||
-            lower.contains("प्राइवेट dns") ||
-            lower.contains("निजी dns")
-        ) {
-            return true
+        if (depth > 8) return false
+        val text = (node.text?.toString() ?: "") + " " + (node.contentDescription?.toString() ?: "")
+        val lower = text.lowercase()
+        for (kw in antiTamperKeywords) {
+            if (lower.contains(kw)) return true
         }
-
-        // 2. Sirf tab block karein jab screen par "focuslock" ke saath dangerous action dikhe
-        if (lower.contains("focuslock")) {
-            val dangerWords = listOf(
-                "force stop",
-                "uninstall",
-                "device admin",
-                "use service",
-                "accessibility",
-                "बंद करें",
-                "हटाएं",
-                "अनइंस्टॉल"
-            )
-            return dangerWords.any { lower.contains(it) }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (containsAntiTamperText(child, depth + 1)) return true
         }
-
         return false
     }
 

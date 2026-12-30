@@ -5,6 +5,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -134,10 +137,17 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
     var remainingSec by remember { mutableLongStateOf(prefs.remainingSeconds()) }
     var selectedMinutes by remember { mutableIntStateOf(50) }
     var selectedMode by remember { mutableStateOf(prefs.lockMode) }
+    var selectedSubject by remember { mutableStateOf(prefs.activeSubject) }
+    var usePomodoro by remember { mutableStateOf(false) }
+    var isBreakPhase by remember { mutableStateOf(prefs.isBreakPhase) }
+    var subjectStats by remember { mutableStateOf(db.getSubjectStatsLast7Days()) }
+    var recentLogs by remember { mutableStateOf(db.getRecentSessionLogs(5)) }
     var blockShorts by remember { mutableStateOf(prefs.blockShortsEnabled) }
     var blockReels by remember { mutableStateOf(prefs.blockReelsEnabled) }
     var blockWeb by remember { mutableStateOf(prefs.blockWebsitesEnabled) }
     var blockNotifs by remember { mutableStateOf(prefs.blockNotificationsEnabled) }
+    var blockBadContent by remember { mutableStateOf(prefs.blockBadContentEnabled) }
+    var blockIncognito by remember { mutableStateOf(prefs.blockIncognitoEnabled) }
     var todayStats by remember { mutableStateOf(db.getTodayStats()) }
     var weeklyStats by remember { mutableStateOf(db.getLast7DaysStats()) }
     var streakDays by remember { mutableIntStateOf(db.getCurrentStreakDays()) }
@@ -152,16 +162,27 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
             todayStats = db.getTodayStats()
             weeklyStats = db.getLast7DaysStats()
             streakDays = db.getCurrentStreakDays()
+            isBreakPhase = prefs.isBreakPhase
+            subjectStats = db.getSubjectStatsLast7Days()
+            recentLogs = db.getRecentSessionLogs(5)
             delay(1000L)
         }
     }
 
-    fun startSession(mins: Int, mode: LockMode, profileName: String) {
+    fun startSession(mins: Int, mode: LockMode, profileName: String, pomo: Boolean = false) {
         if (!PermissionHelper.isAccessibilityEnabled(context)) {
             Toast.makeText(context, "पहले Setup टैब में Accessibility चालू करें", Toast.LENGTH_LONG).show()
             return
         }
-        prefs.startFocusSession(mins, mode, profileName)
+        prefs.startFocusSession(
+            minutes = mins,
+            mode = mode,
+            profileName = profileName,
+            subject = selectedSubject,
+            usePomodoro = pomo,
+            breakMinutes = 10,
+            cycles = if (pomo) 3 else 1
+        )
         FocusMonitorService.start(context)
         isActive = true
     }
@@ -179,7 +200,7 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text("FocusLock v2", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                    Text("FocusLock", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
                     val daysLeft = prefs.daysLeftUntilTarget()
                     Text(
                         text = if (daysLeft != null) "${prefs.customGoalTitle} • $daysLeft दिन बाकी" else prefs.customGoalTitle,
@@ -200,6 +221,38 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                 StatCard("Focus Today", "${todayStats.focusMinutes}m", Modifier.weight(1f))
                 StatCard("Blocked", "${todayStats.blockedAttempts}", Modifier.weight(1f))
                 StatCard("Streak", "${streakDays}d", Modifier.weight(1f))
+            }
+        }
+
+        // Daily Study Goal Progress
+        item {
+            val goalMin = prefs.dailyGoalMinutes.coerceAtLeast(30)
+            val progress = (todayStats.focusMinutes.toFloat() / goalMin.toFloat()).coerceIn(0f, 1f)
+            val pct = (progress * 100).toInt()
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Daily Study Goal", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("${todayStats.focusMinutes} / ${goalMin}m ($pct%)", color = Color(0xFF38BDF8), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = Color(0xFF10B981),
+                        trackColor = Color(0xFF1E293B)
+                    )
+                }
             }
         }
 
@@ -244,7 +297,7 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                         else String.format("%02d:%02d", m, s)
 
                         Text(
-                            text = "${prefs.activeProfileName.uppercase()} • ${prefs.lockMode.title.uppercase()}",
+                            text = if (isBreakPhase) "POMODORO BREAK (AUTO-RELOCK)" else "${prefs.activeSubject.uppercase()} • ${prefs.lockMode.title.uppercase()}",
                             color = if (prefs.lockMode == LockMode.IRON) Color(0xFFEF4444) else Color(0xFF38BDF8),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
@@ -314,9 +367,36 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                             }
                         }
                         Text(selectedMode.subtitle, fontSize = 12.sp, color = Color(0xFF94A3B8))
-                        Spacer(Modifier.height(14.dp))
+                        Text("Subject चुनें", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf("Physics", "Chem", "Maths", "Coding").forEach { subj ->
+                                FilterChip(
+                                    selected = selectedSubject == subj,
+                                    onClick = { selectedSubject = subj; prefs.activeSubject = subj },
+                                    label = { Text(subj, fontSize = 11.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text("Pomodoro Auto-Loop", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("3 Cycles: ${selectedMinutes}m Study + 10m Break", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                            }
+                            Switch(checked = usePomodoro, onCheckedChange = { usePomodoro = it })
+                        }
+                        Spacer(Modifier.height(10.dp))
                         Button(
-                            onClick = { startSession(selectedMinutes, selectedMode, "Custom Focus") },
+                            onClick = { startSession(selectedMinutes, selectedMode, if (usePomodoro) "Pomodoro Loop" else "Custom Focus", usePomodoro) },
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -332,6 +412,61 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
         // 7-Day Weekly Focus Chart
         item {
             WeeklyFocusChartCard(weeklyStats)
+        }
+
+        // Subject-Wise Breakdown (Last 7 Days)
+        if (subjectStats.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Subject-Wise Study (7 दिन)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        val maxSub = subjectStats.maxOf { it.totalMinutes }.coerceAtLeast(1)
+                        subjectStats.forEach { st ->
+                            Column {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(st.subject, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("${st.totalMinutes} min", fontSize = 13.sp, color = Color(0xFF38BDF8))
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    progress = { (st.totalMinutes.toFloat() / maxSub.toFloat()).coerceIn(0.05f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)),
+                                    color = Color(0xFF38BDF8),
+                                    trackColor = Color(0xFF1E293B)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Recent Completed Sessions Log
+        if (recentLogs.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Recent Study Sessions", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        recentLogs.forEach { log ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("${log.subject} • ${log.durationMinutes}m (${log.modeTitle})", fontSize = 13.sp)
+                                Text(log.timeLabel, fontSize = 12.sp, color = Color(0xFF94A3B8))
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Smart Controls Card
@@ -353,23 +488,14 @@ fun FocusHomeScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                     ToggleRow("Chrome Website Blocker", blockWeb, !isLocked) {
                         blockWeb = it; prefs.blockWebsitesEnabled = it
                     }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Permanent Adult Website Shield", fontSize = 14.sp, color = Color(0xFFFCA5A5))
-                        Text(
-                            "ALWAYS ON",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFEF4444)
-                        )
-                    }
                     ToggleRow("Hide Distracting Notifications", blockNotifs, !isLocked) {
                         blockNotifs = it; prefs.blockNotificationsEnabled = it
+                    }
+                    ToggleRow("Block Bad Content & Betting", blockBadContent, !isLocked) {
+                        blockBadContent = it; prefs.blockBadContentEnabled = it
+                    }
+                    ToggleRow("Block Browser Incognito Mode", blockIncognito, !isLocked) {
+                        blockIncognito = it; prefs.blockIncognitoEnabled = it
                     }
                 }
             }
@@ -540,6 +666,8 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
         val blockedSet = db.getBlockedPackageSet()
         val mindfulSet = db.getMindfulPackageSet()
         val limits = db.getDailyLimitsMap()
+        val maxOpensMap = db.getMaxOpensMap()
+        val todayOpensMap = db.getTodayOpensMap()
         val usageMap = UsageStatsHelper.getTodayUsageMinutesMap(context)
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = pm.queryIntentActivities(launcherIntent, 0)
@@ -561,7 +689,9 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                         isBlocked = pkg in blockedSet,
                         mindfulDelay = pkg in mindfulSet,
                         dailyLimitMinutes = limits[pkg] ?: 0,
-                        todayUsageMinutes = usageMap[pkg] ?: 0
+                        maxDailyOpens = maxOpensMap[pkg] ?: 0,
+                        todayUsageMinutes = usageMap[pkg] ?: 0,
+                        todayOpens = todayOpensMap[pkg] ?: 0
                     )
                 }.getOrNull()
             }
@@ -630,7 +760,7 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(app.appName, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                     Text(
-                                        "आज: ${app.todayUsageMinutes}m • लिमिट: ${
+                                        "आज: ${app.todayUsageMinutes}m (${app.todayOpens}x open) • लिमिट: ${
                                             if (app.dailyLimitMinutes > 0) "${app.dailyLimitMinutes}m" else "None"
                                         }",
                                         fontSize = 12.sp,
@@ -641,7 +771,7 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                                     checked = app.isBlocked,
                                     enabled = !(strictLocked && app.isBlocked),
                                     onCheckedChange = { checked ->
-                                        db.setAppRule(app.packageName, app.appName, checked, app.mindfulDelay, app.dailyLimitMinutes)
+                                        db.setAppRule(app.packageName, app.appName, checked, app.mindfulDelay, app.dailyLimitMinutes, app.maxDailyOpens)
                                         reloadApps()
                                     }
                                 )
@@ -652,7 +782,7 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                                     selected = app.mindfulDelay,
                                     enabled = !strictLocked,
                                     onClick = {
-                                        db.setAppRule(app.packageName, app.appName, app.isBlocked, !app.mindfulDelay, app.dailyLimitMinutes)
+                                        db.setAppRule(app.packageName, app.appName, app.isBlocked, !app.mindfulDelay, app.dailyLimitMinutes, app.maxDailyOpens)
                                         reloadApps()
                                     },
                                     label = { Text("10s Delay", fontSize = 11.sp) }
@@ -662,10 +792,24 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                                         selected = app.dailyLimitMinutes == limit,
                                         enabled = !strictLocked,
                                         onClick = {
-                                            db.setAppRule(app.packageName, app.appName, app.isBlocked, app.mindfulDelay, limit)
+                                            db.setAppRule(app.packageName, app.appName, app.isBlocked, app.mindfulDelay, limit, app.maxDailyOpens)
                                             reloadApps()
                                         },
                                         label = { Text(if (limit == 0) "∞" else "${limit}m", fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Opens:", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                                listOf(0, 3, 5, 10).forEach { cap ->
+                                    FilterChip(
+                                        selected = app.maxDailyOpens == cap,
+                                        enabled = !strictLocked,
+                                        onClick = {
+                                            db.setAppRule(app.packageName, app.appName, app.isBlocked, app.mindfulDelay, app.dailyLimitMinutes, cap)
+                                            reloadApps()
+                                        },
+                                        label = { Text(if (cap == 0) "∞" else "${cap}x", fontSize = 11.sp) }
                                     )
                                 }
                             }
@@ -680,9 +824,11 @@ fun AppsManagerScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
 @Composable
 fun RulesAndWebScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
     var schedules by remember { mutableStateOf(db.getSchedules()) }
-    var websites by remember { mutableStateOf(db.getBlockedWebsitesDetailed()) }
+    var websites by remember { mutableStateOf(db.getBlockedWebsites()) }
     var showAddSchedule by remember { mutableStateOf(false) }
     var newDomain by remember { mutableStateOf("") }
+    var keywords by remember { mutableStateOf(db.getBlockedKeywords()) }
+    var newKeyword by remember { mutableStateOf("") }
     val strictLocked = prefs.isStrictOrIronActive()
 
     LazyColumn(
@@ -743,84 +889,33 @@ fun RulesAndWebScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
 
         item {
             Spacer(Modifier.height(6.dp))
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B1218)),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Default.Lock,
-                        contentDescription = "Locked",
-                        tint = Color(0xFFEF4444),
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Permanent Adult Shield (24×7)",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = Color(0xFFFCA5A5)
-                        )
-                        Text(
-                            "Always ON — टाइमर बंद होने पर भी सभी ब्राउज़रों में adult sites और searches ब्लॉक रहेंगी। इसे ऑफ़ या डिलीट नहीं किया जा सकता।",
-                            fontSize = 12.sp,
-                            color = Color(0xFFE2E8F0)
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            Spacer(Modifier.height(6.dp))
-            Text("Website Blocker (All Browsers)", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = newDomain,
-                onValueChange = { newDomain = it },
-                placeholder = { Text("जैसे: instagram.com या custom site") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Text("Chrome Website Blocker", fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
-                    onClick = {
-                        if (newDomain.isNotBlank()) {
-                            db.addBlockedWebsite(newDomain)
-                            newDomain = ""
-                            websites = db.getBlockedWebsitesDetailed()
-                        }
-                    },
+                OutlinedTextField(
+                    value = newDomain,
+                    onValueChange = { newDomain = it },
+                    placeholder = { Text("जैसे: instagram.com") },
+                    singleLine = true,
                     modifier = Modifier.weight(1f)
-                ) { Text("Add Normal") }
-                Button(
-                    onClick = {
-                        if (newDomain.isNotBlank()) {
-                            db.addPermanentWebsite(newDomain)
-                            newDomain = ""
-                            websites = db.getBlockedWebsitesDetailed()
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
-                    modifier = Modifier.weight(1f)
-                ) { Text("Lock Forever") }
+                )
+                Button(onClick = {
+                    if (newDomain.isNotBlank()) {
+                        db.addBlockedWebsite(newDomain)
+                        newDomain = ""
+                        websites = db.getBlockedWebsites()
+                    }
+                }) { Text("Add") }
             }
         }
 
-        items(websites, key = { it.first }) { (domain, enabled, isPermanent) ->
+        items(websites, key = { it.first }) { (domain, enabled) ->
             Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isPermanent) Color(0xFF23131A) else Color(0xFF131B31)
-                ),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Row(
@@ -829,34 +924,83 @@ fun RulesAndWebScreen(prefs: FocusPrefs, db: FocusDatabaseHelper) {
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(domain, fontSize = 14.sp, fontWeight = if (isPermanent) FontWeight.Bold else FontWeight.Normal)
-                        if (isPermanent) {
-                            Text("Permanently Locked", fontSize = 11.sp, color = Color(0xFFFCA5A5))
+                    Text(domain, modifier = Modifier.weight(1f), fontSize = 14.sp)
+                    Switch(
+                        checked = enabled,
+                        enabled = !(strictLocked && enabled),
+                        onCheckedChange = {
+                            db.toggleBlockedWebsite(domain, it)
+                            websites = db.getBlockedWebsites()
+                        }
+                    )
+                    if (!strictLocked) {
+                        IconButton(onClick = {
+                            db.deleteBlockedWebsite(domain)
+                            websites = db.getBlockedWebsites()
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Remove", tint = Color(0xFFEF4444))
                         }
                     }
-                    if (isPermanent) {
-                        Icon(
-                            Icons.Default.Lock,
-                            contentDescription = "Permanent",
-                            tint = Color(0xFFEF4444)
-                        )
-                    } else {
-                        Switch(
-                            checked = enabled,
-                            enabled = !(strictLocked && enabled),
-                            onCheckedChange = {
-                                db.toggleBlockedWebsite(domain, it)
-                                websites = db.getBlockedWebsitesDetailed()
-                            }
-                        )
-                        if (!strictLocked) {
-                            IconButton(onClick = {
-                                db.deleteBlockedWebsite(domain)
-                                websites = db.getBlockedWebsitesDetailed()
-                            }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Remove", tint = Color(0xFFEF4444))
-                            }
+                }
+            }
+        }
+        item {
+            Spacer(Modifier.height(8.dp))
+            Text("Bad Content & Keyword Filter", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "ब्राउज़र में इन शब्दों से जुड़े पेज या सर्च तुरंत ब्लॉक होंगे:",
+                fontSize = 12.sp,
+                color = Color(0xFF94A3B8)
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = newKeyword,
+                    onValueChange = { newKeyword = it },
+                    placeholder = { Text("कोई भी शब्द जोड़ें...") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(onClick = {
+                    if (newKeyword.isNotBlank()) {
+                        db.addBlockedKeyword(newKeyword)
+                        newKeyword = ""
+                        keywords = db.getBlockedKeywords()
+                    }
+                }) { Text("Add") }
+            }
+        }
+
+        items(keywords, key = { "kw_${it.first}" }) { (kw, enabled) ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF131B31)),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(kw, modifier = Modifier.weight(1f), fontSize = 14.sp)
+                    Switch(
+                        checked = enabled,
+                        enabled = !(strictLocked && enabled),
+                        onCheckedChange = {
+                            db.toggleBlockedKeyword(kw, it)
+                            keywords = db.getBlockedKeywords()
+                        }
+                    )
+                    if (!strictLocked) {
+                        IconButton(onClick = {
+                            db.deleteBlockedKeyword(kw)
+                            keywords = db.getBlockedKeywords()
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Remove", tint = Color(0xFFEF4444))
                         }
                     }
                 }
@@ -972,7 +1116,7 @@ fun PermissionsAndGoalScreen(prefs: FocusPrefs) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("24×7 Super Anti-Uninstall Guard", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Text(
-                            "Device Admin के बिना भी Uninstall, Settings और Private DNS छेड़छाड़ ब्लॉक रखेगा",
+                            "Device Admin के बिना भी Vivo पर Uninstall/Settings ब्लॉक रखेगा",
                             fontSize = 12.sp,
                             color = Color(0xFF94A3B8)
                         )
@@ -985,6 +1129,47 @@ fun PermissionsAndGoalScreen(prefs: FocusPrefs) {
                             prefs.alwaysOnAntiUninstall = it
                         }
                     )
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF16223C)),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "System-Level Bad Content Shield (Private DNS)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = Color(0xFF38BDF8)
+                    )
+                    Text(
+                        "सभी Adult, Malware और Unsafe साइटों को हर ब्राउज़र व ऐप में 100% ब्लॉक करने के लिए Private DNS में नीचे का एड्रेस सेव करें:",
+                        fontSize = 12.sp,
+                        color = Color(0xFFCBD5E1)
+                    )
+                    Text(
+                        "family.cloudflare-dns.com",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp,
+                        color = Color(0xFF10B981)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("DNS", "family.cloudflare-dns.com"))
+                                Toast.makeText(context, "Copied! अब DNS Settings में पेस्ट करें", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Copy DNS") }
+                        Button(
+                            onClick = { PermissionHelper.openPrivateDnsSettings(context) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Open DNS") }
+                    }
                 }
             }
         }
