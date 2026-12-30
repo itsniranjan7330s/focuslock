@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">FocusLock</string>
+    <string name="accessibility_service_label">FocusLock Strict Blocker</string>
+    <string name="accessibility_service_description">Blocks distracting apps, YouTube Shorts, Instagram Reels, and prevents bypassing Strict Focus Mode.</string>
+    <string name="device_admin_label">FocusLock Anti-Uninstall</string>
+    <string name="device_admin_description">Prevents uninstalling FocusLock while Strict Mode is active.</string>
+</resources>

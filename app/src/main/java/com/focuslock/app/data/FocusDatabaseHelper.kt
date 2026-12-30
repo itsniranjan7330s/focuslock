@@ -1,0 +1,257 @@
+package com.focuslock.app.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+class FocusDatabaseHelper(context: Context) :
+    SQLiteOpenHelper(context, "focuslock.db", null, 1) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE blocked_apps (
+                package_name TEXT PRIMARY KEY,
+                app_name TEXT NOT NULL,
+                is_blocked INTEGER NOT NULL DEFAULT 1,
+                daily_limit_minutes INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE schedules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                start_hour INTEGER NOT NULL,
+                start_minute INTEGER NOT NULL,
+                end_hour INTEGER NOT NULL,
+                end_minute INTEGER NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE daily_stats (
+                date_key TEXT PRIMARY KEY,
+                focus_minutes INTEGER NOT NULL DEFAULT 0,
+                blocked_attempts INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+
+        // Default starter schedules
+        insertDefaultSchedule(db, "Morning Study", 6, 0, 10, 0, false)
+        insertDefaultSchedule(db, "Evening Deep Work", 18, 0, 22, 0, false)
+        insertDefaultSchedule(db, "Night Sleep Lock", 23, 0, 6, 0, false)
+    }
+
+    private fun insertDefaultSchedule(
+        db: SQLiteDatabase,
+        name: String,
+        sh: Int,
+        sm: Int,
+        eh: Int,
+        em: Int,
+        enabled: Boolean
+    ) {
+        val cv = ContentValues().apply {
+            put("name", name)
+            put("start_hour", sh)
+            put("start_minute", sm)
+            put("end_hour", eh)
+            put("end_minute", em)
+            put("enabled", if (enabled) 1 else 0)
+        }
+        db.insert("schedules", null, cv)
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        db.execSQL("DROP TABLE IF EXISTS blocked_apps")
+        db.execSQL("DROP TABLE IF EXISTS schedules")
+        db.execSQL("DROP TABLE IF EXISTS daily_stats")
+        onCreate(db)
+    }
+
+    // --- Blocked Apps & Daily Limits ---
+
+    fun setAppRule(packageName: String, appName: String, isBlocked: Boolean, dailyLimitMinutes: Int) {
+        val db = writableDatabase
+        if (!isBlocked && dailyLimitMinutes <= 0) {
+            db.delete("blocked_apps", "package_name = ?", arrayOf(packageName))
+        } else {
+            val cv = ContentValues().apply {
+                put("package_name", packageName)
+                put("app_name", appName)
+                put("is_blocked", if (isBlocked) 1 else 0)
+                put("daily_limit_minutes", dailyLimitMinutes)
+            }
+            db.insertWithOnConflict("blocked_apps", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun getBlockedPackageSet(): Set<String> {
+        val result = mutableSetOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT package_name FROM blocked_apps WHERE is_blocked = 1",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                result.add(c.getString(0))
+            }
+        }
+        return result
+    }
+
+    fun getDailyLimitsMap(): Map<String, Int> {
+        val result = mutableMapOf<String, Int>()
+        readableDatabase.rawQuery(
+            "SELECT package_name, daily_limit_minutes FROM blocked_apps WHERE daily_limit_minutes > 0",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                result[c.getString(0)] = c.getInt(1)
+            }
+        }
+        return result
+    }
+
+    // --- Schedules ---
+
+    fun getSchedules(): List<FocusSchedule> {
+        val list = mutableListOf<FocusSchedule>()
+        readableDatabase.rawQuery(
+            "SELECT id, name, start_hour, start_minute, end_hour, end_minute, enabled FROM schedules ORDER BY id ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    FocusSchedule(
+                        id = c.getLong(0),
+                        name = c.getString(1),
+                        startHour = c.getInt(2),
+                        startMinute = c.getInt(3),
+                        endHour = c.getInt(4),
+                        endMinute = c.getInt(5),
+                        enabled = c.getInt(6) == 1
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun addSchedule(schedule: FocusSchedule) {
+        val cv = ContentValues().apply {
+            put("name", schedule.name)
+            put("start_hour", schedule.startHour)
+            put("start_minute", schedule.startMinute)
+            put("end_hour", schedule.endHour)
+            put("end_minute", schedule.endMinute)
+            put("enabled", if (schedule.enabled) 1 else 0)
+        }
+        writableDatabase.insert("schedules", null, cv)
+    }
+
+    fun toggleSchedule(id: Long, enabled: Boolean) {
+        val cv = ContentValues().apply { put("enabled", if (enabled) 1 else 0) }
+        writableDatabase.update("schedules", cv, "id = ?", arrayOf(id.toString()))
+    }
+
+    fun deleteSchedule(id: Long) {
+        writableDatabase.delete("schedules", "id = ?", arrayOf(id.toString()))
+    }
+
+    fun isAnyScheduleActiveNow(): FocusSchedule? {
+        val cal = Calendar.getInstance()
+        val nowMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        for (s in getSchedules()) {
+            if (!s.enabled) continue
+            val start = s.startHour * 60 + s.startMinute
+            val end = s.endHour * 60 + s.endMinute
+            val active = if (start <= end) {
+                nowMinutes in start until end
+            } else {
+                // Overnight schedule (e.g., 23:00 to 06:00)
+                nowMinutes >= start || nowMinutes < end
+            }
+            if (active) return s
+        }
+        return null
+    }
+
+    // --- Stats & Streaks ---
+
+    fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    fun incrementBlockedAttempt() {
+        val key = todayKey()
+        val db = writableDatabase
+        db.execSQL(
+            "INSERT OR IGNORE INTO daily_stats(date_key, focus_minutes, blocked_attempts) VALUES(?, 0, 0)",
+            arrayOf(key)
+        )
+        db.execSQL(
+            "UPDATE daily_stats SET blocked_attempts = blocked_attempts + 1 WHERE date_key = ?",
+            arrayOf(key)
+        )
+    }
+
+    fun addFocusMinutes(minutes: Int) {
+        if (minutes <= 0) return
+        val key = todayKey()
+        val db = writableDatabase
+        db.execSQL(
+            "INSERT OR IGNORE INTO daily_stats(date_key, focus_minutes, blocked_attempts) VALUES(?, 0, 0)",
+            arrayOf(key)
+        )
+        db.execSQL(
+            "UPDATE daily_stats SET focus_minutes = focus_minutes + ? WHERE date_key = ?",
+            arrayOf(minutes, key)
+        )
+    }
+
+    fun getTodayStats(): DailyStats {
+        val key = todayKey()
+        readableDatabase.rawQuery(
+            "SELECT focus_minutes, blocked_attempts FROM daily_stats WHERE date_key = ?",
+            arrayOf(key)
+        ).use { c ->
+            if (c.moveToFirst()) {
+                return DailyStats(key, c.getInt(0), c.getInt(1))
+            }
+        }
+        return DailyStats(key, 0, 0)
+    }
+
+    fun getCurrentStreakDays(): Int {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val cal = Calendar.getInstance()
+        var streak = 0
+        for (i in 0..365) {
+            val key = sdf.format(cal.time)
+            var hasFocus = false
+            readableDatabase.rawQuery(
+                "SELECT focus_minutes FROM daily_stats WHERE date_key = ? AND focus_minutes > 0",
+                arrayOf(key)
+            ).use { c ->
+                hasFocus = c.moveToFirst()
+            }
+            if (hasFocus) {
+                streak++
+            } else if (i > 0) {
+                break
+            }
+            cal.add(Calendar.DAY_OF_YEAR, -1)
+        }
+        return streak
+    }
+}
