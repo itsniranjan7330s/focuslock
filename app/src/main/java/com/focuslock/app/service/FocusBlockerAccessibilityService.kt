@@ -253,16 +253,33 @@ class FocusBlockerAccessibilityService : AccessibilityService() {
     }
 
     private fun containsAntiTamperText(node: AccessibilityNodeInfo, depth: Int): Boolean {
-        if (depth > 8) return false
-        val text = (node.text?.toString() ?: "") + " " + (node.contentDescription?.toString() ?: "")
-        val lower = text.lowercase()
-        for (kw in antiTamperKeywords) {
-            if (lower.contains(kw)) return true
+        val allText = StringBuilder()
+        collectText(node, 0, allText)
+        val lower = allText.toString().lowercase()
+
+        // 1. Sirf Private DNS settings ko block karein (adult filter bypass rokne ke liye)
+        if (lower.contains("private dns") ||
+            lower.contains("प्राइवेट dns") ||
+            lower.contains("निजी dns")
+        ) {
+            return true
         }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            if (containsAntiTamperText(child, depth + 1)) return true
+
+        // 2. Sirf tab block karein jab screen par "focuslock" ke saath dangerous action dikhe
+        if (lower.contains("focuslock")) {
+            val dangerWords = listOf(
+                "force stop",
+                "uninstall",
+                "device admin",
+                "use service",
+                "accessibility",
+                "बंद करें",
+                "हटाएं",
+                "अनइंस्टॉल"
+            )
+            return dangerWords.any { lower.contains(it) }
         }
+
         return false
     }
 
